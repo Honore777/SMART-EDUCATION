@@ -1,0 +1,32 @@
+# Python / FastAPI
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+.env.local
+
+# Node / Next.js
+node_modules/
+.next/
+.next-verify/
+out/
+*.log
+
+# Build caches and scratch output — regenerated, and noisy in diffs
+frontend/tsconfig.tsbuildinfo
+*.tsbuildinfo
+backend/alembic_out.txt
+backend/routes.txt
+
+# Locally uploaded student photos (Supabase Storage is used in production)
+backend/uploads/
+
+# IDEs
+.idea/
+*.swp
+
+# Firebase service account (private key — never commit)
+backend/firebase-service-account.json
+firebase-service-account.json
