@@ -1,12 +1,14 @@
 'use client';
 
 import { useTransition } from 'react';
+import { Globe } from 'lucide-react';
 import { usePathname, useRouter } from '@/i18n/routing';
 import { useParams } from 'next/navigation';
 
 const locales = [
-  { code: 'en', label: 'English', flag: '🇬🇧' },
-  { code: 'rw', label: 'Kinyarwanda', flag: '🇷🇼' },
+  { code: 'en', label: 'English' },
+  { code: 'rw', label: 'Kinyarwanda' },
+  { code: 'fr', label: 'Français' },
 ];
 
 export function LocaleSwitcher() {
@@ -25,17 +27,21 @@ export function LocaleSwitcher() {
   };
 
   return (
-    <select
-      value={locale}
-      onChange={handleChange}
-      disabled={isPending}
-      className="text-sm font-medium border border-slate-300 rounded-full px-3 py-1.5 bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-    >
-      {locales.map((l) => (
-        <option key={l.code} value={l.code}>
-          {l.flag} {l.label}
-        </option>
-      ))}
-    </select>
+    <label className="relative inline-flex items-center">
+      <Globe size={15} className="pointer-events-none absolute left-3 text-ink-500" aria-hidden />
+      <select
+        value={locale}
+        onChange={handleChange}
+        disabled={isPending}
+        aria-label="Language"
+        className="select h-10 w-auto rounded-full border-ink-300 py-0 pl-9 pr-9 text-sm font-medium shadow-none"
+      >
+        {locales.map((l) => (
+          <option key={l.code} value={l.code}>
+            {l.label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }

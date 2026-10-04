@@ -23,7 +23,12 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_service_key: str | None = None
     cors_origins: str = "http://localhost:3000"
+    # Firebase service account. Either a path to the JSON file (local dev,
+    # or a mounted secret file), or the JSON content itself in
+    # FIREBASE_CREDENTIALS_JSON — handy on hosts that only offer env vars.
+    # The raw JSON or a base64 encoding of it are both accepted.
     google_application_credentials: str | None = None
+    firebase_credentials_json: str | None = None
     resend_api_key: str | None = None
     sender_email: str = "noreply@smarteducation.com"
     twilio_sid: str | None = None

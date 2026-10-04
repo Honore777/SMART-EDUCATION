@@ -29,3 +29,6 @@ pydantic-settings==2.3.4
 
 # Utilities
 python-dateutil==2.9.0
+
+# Image compression for uploaded photos/logos
+Pillow==11.3.0

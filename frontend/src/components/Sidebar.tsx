@@ -57,7 +57,7 @@ export function Sidebar({
     <div className="flex h-full flex-col">
       <div className="flex h-16 items-center gap-2.5 border-b border-ink-200 px-4">
         <Image
-          src={publicImage('systemlogo.jfif')}
+          src={publicImage('systemlogo.webp')}
           alt=""
           width={36}
           height={36}

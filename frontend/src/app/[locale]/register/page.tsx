@@ -80,7 +80,7 @@ export default function RegisterSchoolPage() {
       {/* Visual panel */}
       <div className="relative hidden lg:block lg:w-1/2">
         <ImageWithFallback
-          src={publicImage('administration staff happy login.jfif')}
+          src={publicImage('administration-staff.webp')}
           alt=""
           className="absolute inset-0 h-full w-full"
           priority

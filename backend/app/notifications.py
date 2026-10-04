@@ -6,6 +6,7 @@ Priority:
 2. Firebase Cloud Messaging push (if FCM token and credentials exist).
 3. SMS / email fallbacks (only when Twilio / Resend credentials are configured).
 """
+import base64
 import json
 import os
 import logging
@@ -49,6 +50,22 @@ def _resolve_credentials_path() -> Optional[str]:
     return None
 
 
+def _credentials_from_env() -> Optional[tuple]:
+    """
+    Build a credential from FIREBASE_CREDENTIALS_JSON, when set.
+
+    Hosts that offer only environment variables (and no secret-file mount) can
+    carry the whole service account this way. Base64 is accepted as well,
+    because some dashboards mangle the embedded newlines of the private key.
+    """
+    raw = (settings.firebase_credentials_json or "").strip()
+    if not raw:
+        return None
+    if not raw.startswith("{"):
+        raw = base64.b64decode(raw).decode("utf-8")
+    return json.loads(raw), "FIREBASE_CREDENTIALS_JSON"
+
+
 def _ensure_fcm() -> bool:
     """
     Initialize the Firebase Admin SDK with the service-account credentials.
@@ -57,6 +74,11 @@ def _ensure_fcm() -> bool:
     the SDK silently falls back to Application Default Credentials, which are
     absent on a normal server, and every send then fails with
     "Project ID is required to access Cloud Messaging service".
+
+    Two sources are supported, env var first so a deployed value always wins
+    over a stale file left in the image:
+      1. FIREBASE_CREDENTIALS_JSON — the JSON itself (raw or base64)
+      2. GOOGLE_APPLICATION_CREDENTIALS — a path to the JSON file
     """
     global _fcm_initialized, _fcm_failed
     if _fcm_initialized:
@@ -67,23 +89,29 @@ def _ensure_fcm() -> bool:
         import firebase_admin
         from firebase_admin import initialize_app, credentials
 
-        cred_path = _resolve_credentials_path()
-        if not cred_path:
-            logger.warning(
-                "Push disabled: service-account JSON not found (looked for %r). "
-                "In-app notifications still work.",
-                settings.google_application_credentials,
-            )
-            _fcm_failed = True
-            return False
-
-        cred = credentials.Certificate(cred_path)
-        if firebase_admin._apps:
-            _fcm_initialized = True
+        from_env = _credentials_from_env()
+        if from_env:
+            payload, source = from_env
+            cred = credentials.Certificate(payload)
         else:
+            cred_path = _resolve_credentials_path()
+            if not cred_path:
+                logger.warning(
+                    "Push disabled: no Firebase credentials. Set "
+                    "FIREBASE_CREDENTIALS_JSON, or point "
+                    "GOOGLE_APPLICATION_CREDENTIALS at the service-account "
+                    "file (looked for %r). In-app notifications still work.",
+                    settings.google_application_credentials,
+                )
+                _fcm_failed = True
+                return False
+            cred = credentials.Certificate(cred_path)
+            source = cred_path
+
+        if not firebase_admin._apps:
             initialize_app(cred)
-            _fcm_initialized = True
-        logger.info("Firebase push initialized from %s", cred_path)
+        _fcm_initialized = True
+        logger.info("Firebase push initialized from %s", source)
         return True
     except Exception as e:
         logger.error("Push disabled: could not initialize Firebase: %s", e)

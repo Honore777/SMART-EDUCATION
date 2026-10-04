@@ -123,7 +123,7 @@ export default function ParentRegisterPage() {
       {/* Visual panel */}
       <div className="relative hidden lg:block lg:w-1/2">
         <ImageWithFallback
-          src={publicImage('illustration of how system connects parties of organization.jfif')}
+          src={publicImage('hero-illustration.webp')}
           alt=""
           className="absolute inset-0 h-full w-full"
           priority

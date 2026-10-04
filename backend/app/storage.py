@@ -13,12 +13,19 @@ into `backend/uploads/` and serving from `/uploads/...`, which keeps local
 development working without cloud setup. Local paths mirror the remote object
 paths exactly, so switching between the two never changes the URL shape.
 """
+import io
 import os
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 import httpx
 from app.config import settings
+
+try:
+    from PIL import Image, ImageOps
+except ImportError:  # pragma: no cover - Pillow is a declared dependency
+    Image = None  # type: ignore[assignment]
+    ImageOps = None  # type: ignore[assignment]
 
 
 BUCKET = (
@@ -74,6 +81,39 @@ def _extension_for(content_type: str) -> str:
 
 def _slug(value: str) -> str:
     return "".join(c for c in value if c.isalnum() or c in "-_") or "file"
+
+
+def _compress_image(data: bytes, content_type: str, max_px: int) -> Tuple[bytes, str]:
+    """
+    Downscale and re-encode an uploaded image, returning (bytes, content_type).
+
+    Phone photos arrive at 3-5 MB but are only ever displayed at avatar size
+    or in profile headers, so we cap the long edge and strip metadata. Images
+    with alpha (PNG logos) become WebP to preserve transparency; everything
+    else becomes a progressive JPEG. If Pillow is unavailable or the file
+    cannot be decoded, the original bytes pass through untouched rather than
+    failing the upload.
+    """
+    if Image is None:
+        return data, content_type
+    try:
+        im = Image.open(io.BytesIO(data))
+        im = ImageOps.exif_transpose(im)  # honour phone rotation, then drop EXIF
+    except Exception:
+        return data, content_type
+
+    if max(im.size) > max_px:
+        im.thumbnail((max_px, max_px), Image.LANCZOS)
+
+    has_alpha = im.mode in ("RGBA", "LA") or (
+        im.mode == "P" and "transparency" in im.info
+    )
+    out = io.BytesIO()
+    if has_alpha:
+        im.save(out, "WEBP", quality=82, method=4)
+        return out.getvalue(), "image/webp"
+    im.convert("RGB").save(out, "JPEG", quality=82, optimize=True, progressive=True)
+    return out.getvalue(), "image/jpeg"
 
 
 async def _store(object_path: str, data: bytes, content_type: str) -> str:
@@ -153,6 +193,7 @@ async def upload_student_photo(
     if len(data) > MAX_PHOTO_BYTES:
         raise ValueError("Photo is too large. Maximum size is 5 MB.")
 
+    data, content_type = _compress_image(data, content_type, max_px=800)
     ext = _extension_for(content_type)
     object_path = f"student-photos/{tenant_id}/{_slug(student_key)}-{uuid.uuid4().hex[:8]}{ext}"
     return await _store(object_path, data, content_type)
@@ -176,6 +217,7 @@ async def upload_school_logo(
     if len(data) > MAX_LOGO_BYTES:
         raise ValueError("Logo is too large. Maximum size is 2 MB.")
 
+    data, content_type = _compress_image(data, content_type, max_px=512)
     ext = _extension_for(content_type)
     object_path = f"school-logos/{tenant_id}/{_slug(school_slug)}-{uuid.uuid4().hex[:8]}{ext}"
     return await _store(object_path, data, content_type)

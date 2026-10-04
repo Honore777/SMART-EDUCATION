@@ -30,3 +30,6 @@ backend/uploads/
 # Firebase service account (private key — never commit)
 backend/firebase-service-account.json
 firebase-service-account.json
+
+# Verification builds (npm run build:check) — never collide with the dev server
+frontend/.next-check/

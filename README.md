@@ -81,7 +81,9 @@ Open `http://localhost:3000/en/login`.
 
 ## Deploying to production
 
-Everything is env-driven — no code changes needed, only values:
+The frontend and backend deploy separately: Next.js to Vercel, FastAPI to a
+container host (Render / Railway / Fly). Everything is env-driven — no code
+changes are needed, only values.
 
 ### Backend env (Render / Railway / Fly)
 | Variable | Production value |
@@ -91,22 +93,61 @@ Everything is env-driven — no code changes needed, only values:
 | `SYNC_DATABASE_URL` | Same, without `+asyncpg` (for Alembic) |
 | `SECRET_KEY` | Long random string — rotate from dev |
 | `COOKIE_SECURE` | `true` (required over HTTPS) |
-| `COOKIE_SAMESITE` | `lax` |
-| `CORS_ORIGINS` | `https://your-frontend-domain` |
+| `COOKIE_SAMESITE` | `none` — see below |
+| `CORS_ORIGINS` | `https://your-app.vercel.app` (exact, no trailing slash) |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Path to `firebase-service-account.json` |
+
+> **`COOKIE_SAMESITE` must be `none` when the frontend and backend are on
+> different domains** (e.g. `*.vercel.app` calling `*.onrender.com`). The auth
+> JWT travels in an HttpOnly cookie, and browsers refuse to send a `lax` cookie
+> on a cross-site request — every call would 401 and login would appear to
+> "succeed" then immediately bounce back. `none` also requires
+> `COOKIE_SECURE=true`; the browser rejects `SameSite=None` without `Secure`.
+>
+> Keep `lax` only if you serve both from one domain (e.g. the API behind
+> `yourdomain.com/api` via a proxy), which is the more secure arrangement.
 
 Run migrations once per deploy: `alembic upgrade head`
 
-### Frontend env (Vercel)
+### Frontend (Vercel)
+
+This is a monorepo, so in the Vercel project settings set
+**Root Directory = `frontend`**. Without it the build fails immediately —
+Vercel looks for `package.json` at the repository root and finds the backend.
+
 | Variable | Value |
 |---|---|
-| `NEXT_PUBLIC_API_URL` | `https://your-api-domain/api/v1` |
-| `NEXT_PUBLIC_FIREBASE_*` | Web-app config + VAPID key from Firebase Console |
+| `NEXT_PUBLIC_API_URL` | `https://your-api-domain/api/v1` (include `/api/v1`) |
+| `NEXT_PUBLIC_FIREBASE_API_KEY` | From Firebase Console → Web app config |
+| `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN` | ditto |
+| `NEXT_PUBLIC_FIREBASE_PROJECT_ID` | ditto |
+| `NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID` | ditto |
+| `NEXT_PUBLIC_FIREBASE_APP_ID` | ditto |
+| `NEXT_PUBLIC_FIREBASE_VAPID_KEY` | Cloud Messaging → Web Push certificates |
+
+`NEXT_PUBLIC_*` values are baked in at build time, so **redeploy after
+changing any of them** — editing the variable alone changes nothing.
+
+### Deploy order
+1. Deploy the backend first; note its public URL.
+2. Set `NEXT_PUBLIC_API_URL` on Vercel to that URL and deploy the frontend.
+3. Go back and set `CORS_ORIGINS` on the backend to the Vercel URL, then
+   restart it. (Step 3 needs a URL that only exists after step 2.)
 
 ### Push notifications checklist
-1. `backend/firebase-service-account.json` in place (never commit — it's gitignored).
-2. `NEXT_PUBLIC_FIREBASE_*` set on the frontend host.
+1. Backend credentials, either way (the env var wins if both are set):
+   - `FIREBASE_CREDENTIALS_JSON` — the whole service-account JSON as one env
+     var, raw or base64. Best for hosting; the key never touches the repo.
+   - `GOOGLE_APPLICATION_CREDENTIALS` — path to the JSON file. Best locally,
+     or with a mounted secret file (`/etc/secrets/...` on Render).
+2. `NEXT_PUBLIC_FIREBASE_*` set on the frontend host, then **redeploy**.
 3. HTTPS — browsers refuse push permission on plain HTTP.
+4. Add the frontend domain under Firebase Console → Authentication →
+   Settings → Authorized domains.
+
+Startup logs the source it used (`Firebase push initialized from ...`) and a
+successful send logs the Firebase message id, so you can confirm delivery from
+the server logs rather than guessing.
 
 ### First-run after deploy
 1. `alembic upgrade head`

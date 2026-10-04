@@ -59,7 +59,7 @@ export default function LoginPage() {
       {/* Left visual */}
       <div className="hidden lg:block lg:w-1/2 relative">
         <ImageWithFallback
-          src={publicImage('administration staff happy login.jfif')}
+          src={publicImage('administration-staff.webp')}
           alt="School administration staff"
           className="absolute inset-0 w-full h-full"
           priority

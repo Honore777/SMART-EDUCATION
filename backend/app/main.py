@@ -63,6 +63,19 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
 
 
+@app.middleware("http")
+async def uploads_cache_headers(request, call_next):
+    """
+    Uploaded object names embed a unique hash, so files never change in place
+    and can be cached long-term. Supabase Storage already sends its own CDN
+    headers — this only affects the local /uploads fallback.
+    """
+    response = await call_next(request)
+    if request.url.path.startswith("/uploads/") and response.status_code == 200:
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return response
+
+
 @app.get("/")
 async def root():
     return {

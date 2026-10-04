@@ -11,8 +11,8 @@
   --foreground: #0f172a;
   --muted: #64748b;
   --border: #e2e8f0;
-  --brand: #4f46e5;
-  --ring: #6366f1;
+  --brand: #2f667c;
+  --ring: #417e95;
   --sidebar-width: 17rem;
   --topbar-height: 4rem;
 }
@@ -270,7 +270,7 @@
   }
 
   .text-gradient {
-    @apply bg-clip-text text-transparent bg-gradient-to-r from-brand-400 via-brand-300 to-sky-300;
+    @apply bg-clip-text text-transparent bg-gradient-to-r from-brand-500 via-brand-400 to-brand-300;
   }
 
   .glass {
@@ -287,6 +287,33 @@
   }
   .scrollbar-none::-webkit-scrollbar {
     display: none;
+  }
+
+  /* Scroll-reveal: starts hidden, slides up when .reveal-visible is added
+     by the Reveal component's IntersectionObserver. */
+  .reveal {
+    opacity: 0;
+    transform: translateY(24px);
+    transition:
+      opacity 0.7s cubic-bezier(0.16, 1, 0.3, 1),
+      transform 0.7s cubic-bezier(0.16, 1, 0.3, 1);
+    will-change: opacity, transform;
+  }
+  .reveal-visible {
+    opacity: 1;
+    transform: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .reveal {
+      opacity: 1;
+      transform: none;
+      transition: none;
+    }
+    .animate-kenburns,
+    .animate-progress-fill {
+      animation: none !important;
+    }
   }
 
   .grid-dashboard {

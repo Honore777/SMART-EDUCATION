@@ -6,6 +6,7 @@ import { DashboardLayout } from '@/components/DashboardLayout';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/lib/store';
 import { roleLabel } from '@/lib/navigation';
+import { PushOptIn } from '@/components/PushOptIn';
 import { Avatar, Badge, Card, CardBody } from '@/components/ui';
 import type { SchoolSettings } from '@/lib/types';
 import {
@@ -120,6 +121,10 @@ export default function DashboardPage() {
       </p>
 
       {error && <p className="mb-4 text-danger">{error}</p>}
+
+      <div className="mb-6 empty:hidden">
+        <PushOptIn />
+      </div>
 
       {unassignedClasses.length > 0 && (
         <div className="mb-6 flex items-start gap-3 rounded-xl border border-warning-100 bg-warning-50 px-4 py-3.5">
