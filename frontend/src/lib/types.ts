@@ -255,7 +255,11 @@ export interface SchoolSettings {
   slug: string;
   address?: string | null;
   phone?: string | null;
+  phone_alt?: string | null;
   email?: string | null;
+  district?: string | null;
+  motto?: string | null;
+  headteacher_name?: string | null;
   logo_url?: string | null;
   active: boolean;
   subscription_expires_at?: string | null;

@@ -1,7 +1,6 @@
 'use client';
 
 import { useState } from 'react';
-import { useRouter } from 'next/navigation';
 import {
   GraduationCap,
   Building2,
@@ -12,10 +11,10 @@ import {
   ArrowLeft,
   ArrowRight,
   ShieldCheck,
+  CircleCheckBig,
 } from 'lucide-react';
 import { Link } from '@/i18n/routing';
 import { api } from '@/lib/api';
-import { useAuthStore } from '@/lib/store';
 import { publicImage } from '@/lib/images';
 import { ImageWithFallback } from '@/components/ImageWithFallback';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
@@ -23,16 +22,21 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Field';
 import { Alert } from '@/components/ui/Feedback';
 
+interface RegisterResult {
+  message: string;
+  school_name: string;
+  support_email: string;
+  support_phone: string;
+}
+
 /**
  * Public school self-registration.
  *
- * The person filling this in becomes the school's administrator. A 30-day
- * trial subscription starts immediately and the platform owner is notified.
+ * The person filling this in becomes the school's administrator, but the
+ * account starts *pending*: SmartEducation reviews it, contacts the school,
+ * then activates it — the 30-day trial only starts on approval day.
  */
 export default function RegisterSchoolPage() {
-  const router = useRouter();
-  const setUser = useAuthStore((s) => s.setUser);
-
   const [schoolName, setSchoolName] = useState('');
   const [adminName, setAdminName] = useState('');
   const [email, setEmail] = useState('');
@@ -40,6 +44,7 @@ export default function RegisterSchoolPage() {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
 
+  const [done, setDone] = useState<RegisterResult | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -52,7 +57,7 @@ export default function RegisterSchoolPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await api('/auth/register-school', {
+      const data = await api<RegisterResult>('/auth/register-school', {
         method: 'POST',
         body: JSON.stringify({
           school_name: schoolName.trim(),
@@ -62,12 +67,7 @@ export default function RegisterSchoolPage() {
           password,
         }),
       });
-      setUser({
-        sub: String(data.user_id),
-        role: data.role,
-        tenant_id: data.tenant_id,
-      });
-      router.push('/dashboard');
+      setDone(data);
     } catch (err) {
       setError((err as Error).message || 'We could not create your school account.');
     } finally {
@@ -119,6 +119,38 @@ export default function RegisterSchoolPage() {
         </div>
 
         <div className="flex flex-1 items-center justify-center px-6 pb-10">
+          {done ? (
+            <div className="w-full max-w-md text-center">
+              <span className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-success-50 text-success-600">
+                <CircleCheckBig size={34} />
+              </span>
+              <h1 className="text-2xl font-bold text-ink-900">Registration received</h1>
+              <p className="mt-3 text-sm leading-relaxed text-ink-600">
+                <strong>{done.school_name}</strong> is now awaiting approval.{' '}
+                {done.message} Once activated, you sign in with the email and
+                password you just chose.
+              </p>
+              <div className="mt-6 space-y-2 rounded-xl border border-ink-200 bg-ink-50 p-4 text-sm">
+                <p className="font-semibold text-ink-900">
+                  Need to reach us first?
+                </p>
+                <p className="text-ink-600">
+                  <Mail size={13} className="mr-1.5 inline text-ink-400" />
+                  {done.support_email}
+                </p>
+                <p className="text-ink-600">
+                  <Phone size={13} className="mr-1.5 inline text-ink-400" />
+                  {done.support_phone}
+                </p>
+              </div>
+              <Link href="/login">
+                <Button fullWidth size="lg" className="mt-6">
+                  Back to sign in
+                  <ArrowRight size={17} />
+                </Button>
+              </Link>
+            </div>
+          ) : (
           <form onSubmit={submit} className="w-full max-w-md space-y-5">
             <div>
               <h1 className="text-2xl font-bold text-ink-900">Register your school</h1>
@@ -194,8 +226,9 @@ export default function RegisterSchoolPage() {
             <div className="flex items-start gap-2 rounded-lg bg-ink-50 p-3 text-xs text-ink-500">
               <ShieldCheck size={15} className="mt-0.5 shrink-0 text-brand-600" />
               <span>
-                Your school gets its own private workspace. A 30-day trial starts
-                today — no payment details needed.
+                Our team reviews every school before activation — we&apos;ll
+                reach out shortly after you register. Your 30-day trial starts
+                on approval day, so nothing is lost while you wait.
               </span>
             </div>
 
@@ -204,6 +237,7 @@ export default function RegisterSchoolPage() {
               <ArrowRight size={17} />
             </Button>
           </form>
+          )}
         </div>
 
         <p className="p-6 text-center text-xs text-ink-400">

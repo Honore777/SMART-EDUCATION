@@ -62,7 +62,10 @@ async def get_roster(
     include_left: bool = False,
     db: AsyncSession = Depends(get_db),
     token: TokenPayload = Depends(
-        RoleChecker(*ROSTER_MANAGERS, "teacher", "discipline", "discipline_manager", "finance")
+        RoleChecker(
+            *ROSTER_MANAGERS, "head_of_studies", "teacher",
+            "discipline", "discipline_manager", "finance",
+        )
     ),
 ):
     """

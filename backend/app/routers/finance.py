@@ -5,9 +5,15 @@ Finance router.
 - Payments (full or partial) recorded per student.
 - Cashbook / ledger balance exposed per student.
 """
+import io
+import json
+import re
 from datetime import date
-from decimal import Decimal
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from decimal import Decimal, InvalidOperation
+from fastapi import (
+    APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, status,
+)
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import func
@@ -22,6 +28,7 @@ from app.pagination import PageParams, page_params, build_page
 from app.audit import record_audit
 from app.scoping import STAFF_ROLES
 from app import schemas
+from app import import_utils as iu
 
 
 router = APIRouter(prefix="/finance", tags=["Finance"])
@@ -56,9 +63,11 @@ async def _outstanding_for_students(
     # Fall back to the student's current class for schools that have not
     # created enrollment rows yet.
     current = (await db.execute(
-        select(Student.id, Student.classroom_id).where(Student.id.in_(student_ids))
+        select(Student.id, Student.classroom_id, Student.opening_balance)
+        .where(Student.id.in_(student_ids))
     )).all()
-    current_class = {sid: cid for sid, cid in current}
+    current_class = {sid: cid for sid, cid, _ in current}
+    opening = {sid: Decimal(ob or 0) for sid, _, ob in current}
 
     class_ids = {cid for pairs in billable.values() for cid, _ in pairs}
     class_ids.update(cid for cid in current_class.values() if cid)
@@ -89,7 +98,7 @@ async def _outstanding_for_students(
                 not pairs and fee.classroom_id == fallback
             ):
                 billed += Decimal(fee.amount)
-        out[sid] = billed - paid.get(sid, Decimal("0"))
+        out[sid] = billed - paid.get(sid, Decimal("0")) + opening.get(sid, Decimal("0"))
     return out
 
 
@@ -544,6 +553,26 @@ async def student_cashbook(
     # Charges debit the student, payments credit them. Sorted by date so the
     # bursar reads it exactly like the paper ledger it replaces.
     events: list[tuple[date, int, schemas.LedgerLine]] = []
+
+    # Carried-forward balance from the school's old records sits at the top
+    # of the ledger — a debt debits, an advance payment credits.
+    opening = Decimal(student.opening_balance or 0)
+    if opening != 0:
+        events.append((student.enrollment_date or date.today(), -1, schemas.LedgerLine(
+            entry_date=student.enrollment_date or date.today(),
+            kind="charge" if opening > 0 else "payment",
+            description="Balance brought forward",
+            academic_year=None,
+            term=None,
+            fee_type="Opening balance",
+            debit=opening if opening > 0 else Decimal("0"),
+            credit=-opening if opening < 0 else Decimal("0"),
+            running_balance=Decimal("0"),
+        )))
+        if opening > 0:
+            total_billed += opening
+        else:
+            total_paid += -opening
     for year in years:
         for term_row in year.terms:
             for bucket in term_row.fee_types:
@@ -600,3 +629,243 @@ async def student_cashbook(
         years=years,
         ledger=ledger,
     )
+
+
+# ---------------------------------------------------------------------------
+# Opening-balance import — onboarding
+#
+# The school already has a ledger: each student owes or has prepaid some
+# amount before the system existed. This import writes that carried-forward
+# figure onto the student record. Rows are matched by admission number —
+# never by name — using the keyed class list exported from the Students page.
+# ---------------------------------------------------------------------------
+BALANCE_ROLES = ("owner", "admin", "finance", "head_of_studies")
+
+_BALANCE_ALIASES = {
+    "unique_key": {
+        "unique_key", "admission_no", "admission no", "admission number",
+        "reg_no", "registration_no", "student_no", "student id", "matricule",
+        "adm no", "adm",
+    },
+    "amount": {
+        "amount", "balance", "opening_balance", "opening balance", "arrears",
+        "debt", "owed", "amount due", "balance bf", "balance b/f", "brought forward",
+        "solde", "montant",
+    },
+    "note": {"note", "notes", "description", "remark", "remarks", "icyitonderwa"},
+}
+
+_BALANCE_REQUIRED = ("unique_key",)
+
+
+def _parse_amount(raw: str) -> Decimal | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    # Tolerate "45,000", "45000 RWF", "45 000"
+    text = text.replace(",", "").replace(" ", "")
+    text = re.sub(r"(?i)rwf|frw|fbu|fcd$", "", text).strip()
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+def _parse_balance_sheet(
+    filename: str,
+    data: bytes,
+    mapping: dict[str, int] | None = None,
+    header_row: int | None = None,
+) -> list[dict]:
+    rows_raw = iu.read_sheet(filename, data)
+    if not rows_raw:
+        raise ValueError("The file is empty — no rows were found.")
+
+    if mapping is not None:
+        header_idx = header_row if header_row is not None else iu.first_nonempty_row(rows_raw)
+        colmap = {k: v for k, v in mapping.items() if v is not None and v >= 0}
+    else:
+        header_idx, colmap = iu.detect_header(rows_raw, _BALANCE_ALIASES, _BALANCE_REQUIRED)
+        if header_idx is None:
+            raise ValueError("no admission number column detected")
+
+    parsed: list[dict] = []
+    for ridx, row in iu.data_rows(rows_raw, header_idx):
+        amount_raw = iu.cell(row, colmap.get("amount", -1))
+        amount = _parse_amount(amount_raw)
+        parsed.append({
+            "row_index": ridx,
+            "unique_key": iu.cell(row, colmap.get("unique_key", -1)) or None,
+            "amount": amount,
+            "amount_unreadable": amount is None and amount_raw != "",
+            "note": iu.cell(row, colmap.get("note", -1)) or None,
+        })
+    if not parsed:
+        raise ValueError("No rows were found below the header row.")
+    return parsed
+
+
+@router.get("/import/template")
+async def balance_import_template(
+    token: TokenPayload = Depends(RoleChecker(*BALANCE_ROLES)),
+):
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Opening balances"
+    ws.append(["admission_no", "balance", "note"])
+    ws.append(["S-0001", "40000", "arrears from 2025"])
+    for col, width in zip("ABC", (16, 14, 30)):
+        ws.column_dimensions[col].width = width
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="balance-import-template.xlsx"'},
+    )
+
+
+async def _balance_preview_rows(
+    db: AsyncSession, token: TokenPayload, parsed: list[dict]
+) -> list[schemas.BalanceImportRowPreview]:
+    students = (await db.execute(
+        select(Student).where(Student.tenant_id == token.tenant_id)
+    )).scalars().all()
+    by_key = {s.unique_key.lower(): s for s in students}
+    seen: set[str] = set()
+
+    rows: list[schemas.BalanceImportRowPreview] = []
+    for raw in parsed:
+        row = schemas.BalanceImportRowPreview(
+            row_index=raw["row_index"], admission_no=raw["unique_key"],
+            amount=raw["amount"], note=raw["note"], status="new",
+        )
+        key = (raw["unique_key"] or "").strip()
+        if not key:
+            row.status, row.message = "invalid", "Missing admission number"
+        elif key.lower() in seen:
+            row.status, row.message = "invalid", f"Admission number {key} appears twice in the file"
+        elif not key.lower() in by_key:
+            row.status, row.message = "invalid", f"No student with admission number {key}"
+        elif raw["amount"] is None:
+            row.status, row.message = "invalid", (
+                "Amount not understood" if raw["amount_unreadable"] else "Missing balance amount"
+            )
+        else:
+            student = by_key[key.lower()]
+            row.matched_student_id = student.id
+            row.matched_student = f"{student.first_name} {student.last_name} ({student.unique_key})"
+            existing_ob = Decimal(student.opening_balance or 0)
+            if existing_ob != 0:
+                row.message = f"Already has an opening balance of {existing_ob:,.0f} — will be replaced"
+        if key:
+            seen.add(key.lower())
+        rows.append(row)
+    return rows
+
+
+@router.post("/import/preview", response_model=schemas.BalanceImportPreviewResult)
+async def balance_import_preview(
+    file: UploadFile = File(...),
+    mapping: str | None = Form(None),
+    db: AsyncSession = Depends(get_db),
+    token: TokenPayload = Depends(RoleChecker(*BALANCE_ROLES)),
+):
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="The uploaded file is empty")
+    try:
+        rows_raw = iu.read_sheet(file.filename or "", data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not rows_raw:
+        raise HTTPException(status_code=400, detail="The file is empty — no rows were found.")
+
+    overrides: dict[str, int] | None = None
+    if mapping:
+        try:
+            overrides = {
+                k: int(v) for k, v in json.loads(mapping).items()
+                if v is not None and int(v) >= 0
+            }
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Invalid column mapping")
+
+    header_idx, auto_map = iu.detect_header(rows_raw, _BALANCE_ALIASES, _BALANCE_REQUIRED)
+    display_idx = header_idx if header_idx is not None else iu.first_nonempty_row(rows_raw)
+    headers = [iu.cell(rows_raw[display_idx], j) for j in range(len(rows_raw[display_idx]))]
+    sample_rows = [
+        [iu.cell(r, j)[:30] for j in range(min(len(r), 8))]
+        for r in rows_raw[display_idx + 1:display_idx + 5]
+    ]
+
+    if overrides is None and header_idx is None:
+        return schemas.BalanceImportPreviewResult(
+            rows=[], ready=0, invalid=0, headers=headers,
+            sample_rows=sample_rows, auto_map=dict(auto_map), needs_mapping=True,
+        )
+
+    try:
+        parsed = _parse_balance_sheet(file.filename or "", data, mapping=overrides, header_row=header_idx)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    rows = await _balance_preview_rows(db, token, parsed)
+    return schemas.BalanceImportPreviewResult(
+        rows=rows,
+        ready=sum(1 for r in rows if r.status == "new"),
+        invalid=sum(1 for r in rows if r.status == "invalid"),
+        headers=headers, sample_rows=sample_rows, auto_map=dict(auto_map),
+    )
+
+
+@router.post("/import/commit", response_model=schemas.BalanceImportCommitResult)
+async def balance_import_commit(
+    payload: schemas.BalanceImportCommitRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    token: TokenPayload = Depends(RoleChecker(*BALANCE_ROLES)),
+):
+    students = (await db.execute(
+        select(Student).where(Student.tenant_id == token.tenant_id)
+    )).scalars().all()
+    by_key = {s.unique_key.lower(): s for s in students}
+
+    result = schemas.BalanceImportCommitResult(written=0, skipped=0, failed=[])
+    for row in payload.rows:
+        if row.action == "skip":
+            result.skipped += 1
+            continue
+        key = (row.admission_no or "").strip().lower()
+        student = by_key.get(key)
+        if not student:
+            result.failed.append(schemas.ImportFailure(
+                row_index=row.row_index, name=row.admission_no or "?",
+                reason="No student with that admission number",
+            ))
+            continue
+        if row.amount is None:
+            result.failed.append(schemas.ImportFailure(
+                row_index=row.row_index,
+                name=f"{student.first_name} {student.last_name}",
+                reason="Missing or unreadable amount",
+            ))
+            continue
+        student.opening_balance = row.amount
+        result.written += 1
+
+    await record_audit(
+        db, token, action="finance.opening_balance.import",
+        entity_type="student", entity_id=None,
+        summary=(
+            f"Imported opening balances: {result.written} written, "
+            f"{result.skipped} skipped, {len(result.failed)} failed"
+        ),
+        request=request,
+    )
+    await db.commit()
+    return result

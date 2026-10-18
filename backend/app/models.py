@@ -24,7 +24,13 @@ class School(Base):
     slug = Column(String, unique=True, nullable=False)
     address = Column(String)
     phone = Column(String)
+    # Extra contact line printed on report cards (second phone, P.O. box…).
+    phone_alt = Column(String, nullable=True)
     email = Column(String)
+    # Letterhead details for official documents like report cards.
+    district = Column(String, nullable=True)
+    motto = Column(String, nullable=True)
+    headteacher_name = Column(String, nullable=True)
     # Optional logo stored in the shared `smartschool` bucket (or local
     # uploads/ fallback); the dashboard shows it next to the school name.
     logo_url = Column(String, nullable=True)
@@ -32,8 +38,12 @@ class School(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     # SaaS subscription: the platform owner records and extends this.
-    # A school past this date cannot sign in until it is renewed.
+    # A school past its expiry — or before its start — cannot sign in.
     subscription_expires_at = Column(DateTime, nullable=True)
+    subscription_starts_at = Column(DateTime, nullable=True)
+    # Set once the platform owner has been told this school lapsed; cleared
+    # whenever the subscription is renewed so the next expiry notifies again.
+    expiry_notice_sent_at = Column(DateTime, nullable=True)
     # Soft delete: set when the platform owner removes the school. Data is
     # kept so the account can be restored; users cannot sign in while set.
     deleted_at = Column(DateTime, nullable=True)
@@ -54,6 +64,9 @@ class UserRole(str, enum.Enum):
     # tenant-level powers admins don't have (school settings, admin accounts).
     OWNER = "owner"
     ADMIN = "admin"
+    # Director of studies: oversees every class's report batches, prints the
+    # cards, and can freeze a batch so heads of class can no longer edit it.
+    HEAD_OF_STUDIES = "head_of_studies"
     HEAD_OF_CLASS = "head_of_class"
     TEACHER = "teacher"
     FINANCE = "finance"
@@ -134,6 +147,7 @@ class ClassSubject(Base):
     classroom_id = Column(Integer, ForeignKey("classrooms.id"), nullable=False)
     subject_id = Column(Integer, ForeignKey("subjects.id"), nullable=False)
     teacher_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    periods_per_week = Column(Integer, default=4)
 
 
 # ---------------------------------------------------------------------------
@@ -152,6 +166,10 @@ class Student(Base):
     parent_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     enrollment_date = Column(Date, default=date.today)
     active = Column(Boolean, default=True)
+    # Debt (positive) or credit (negative) migrated from the school's old
+    # records at onboarding — counted by the outstanding-balance helpers and
+    # shown in the cashbook as a "Balance brought forward" line.
+    opening_balance = Column(Numeric(12, 2), default=0, nullable=False)
     # Optional passport photo stored in the Supabase `student-photos` bucket.
     photo_url = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -288,7 +306,103 @@ class Assessment(Base):
     academic_year = Column(String, nullable=False)
     date = Column(Date, default=date.today)
     recorded_by_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    event_id = Column(Integer, ForeignKey("assessment_events.id"), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class AssessmentEvent(Base):
+    """
+    One named sitting — "Quiz 1", "Mid-term test" — shared by a class's mark
+    rows. Teachers tick these when choosing what counts toward a report batch,
+    so the event has to be a real row, not an implicit grouping.
+    """
+    __tablename__ = "assessment_events"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    classroom_id = Column(Integer, ForeignKey("classrooms.id"), nullable=False)
+    subject_id = Column(Integer, ForeignKey("subjects.id"), nullable=False)
+    type = Column(
+        Enum(AssessmentType, values_callable=lambda e: [m.value for m in e]),
+        nullable=False,
+    )
+    title = Column(String)
+    term = Column(String, nullable=False)
+    academic_year = Column(String, nullable=False)
+    date = Column(Date)
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ReportBatchStatus(str, enum.Enum):
+    OPEN = "open"            # teachers can submit and edit selections
+    FROZEN = "frozen"        # head of studies locked it; heads of class read-only
+    PUBLISHED = "published"  # locked; cards visible to staff and parents
+
+
+class ReportBatch(Base):
+    """
+    One report run for a class — "Midterm One", "Midterm Two", "End of term"…
+    The head of class creates it, teachers submit which of their assessment
+    events count, the head weights categories, and the head of studies
+    freezes it while cards are printed, then publishes it to parents.
+    """
+    __tablename__ = "report_batches"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    classroom_id = Column(Integer, ForeignKey("classrooms.id"), nullable=False, index=True)
+    term = Column(String, nullable=False)
+    academic_year = Column(String, nullable=False)
+    title = Column(String, nullable=False)
+    status = Column(
+        Enum(ReportBatchStatus, values_callable=lambda e: [m.value for m in e]),
+        default=ReportBatchStatus.OPEN,
+        nullable=False,
+    )
+    quiz_weight = Column(Numeric(5, 2), default=20)
+    test_weight = Column(Numeric(5, 2), default=30)
+    exam_weight = Column(Numeric(5, 2), default=50)
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    # Set when the head of studies freezes the batch; cleared on unfreeze.
+    frozen_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    frozen_at = Column(DateTime, nullable=True)
+    published_at = Column(DateTime, nullable=True)
+
+
+class SelectionStatus(str, enum.Enum):
+    DRAFT = "draft"          # teacher still choosing
+    SUBMITTED = "submitted"  # locked in, counts toward the batch report
+    RETURNED = "returned"    # head sent it back for corrections
+
+
+class ReportSelection(Base):
+    """A teacher's choice of assessment events for one subject in one batch."""
+    __tablename__ = "report_selections"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    batch_id = Column(Integer, ForeignKey("report_batches.id"), nullable=False, index=True)
+    subject_id = Column(Integer, ForeignKey("subjects.id"), nullable=False)
+    teacher_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    status = Column(
+        Enum(SelectionStatus, values_callable=lambda e: [m.value for m in e]),
+        default=SelectionStatus.DRAFT,
+        nullable=False,
+    )
+    note = Column(Text)
+    submitted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class ReportSelectionEvent(Base):
+    """Join table: which assessment events a selection includes."""
+    __tablename__ = "report_selection_events"
+    selection_id = Column(
+        Integer, ForeignKey("report_selections.id", ondelete="CASCADE"), primary_key=True
+    )
+    event_id = Column(
+        Integer, ForeignKey("assessment_events.id", ondelete="CASCADE"), primary_key=True
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -448,3 +562,52 @@ class Notification(Base):
     read_at = Column(DateTime, nullable=True)
     data = Column(Text)  # JSON string for deep links / payloads
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+# ---------------------------------------------------------------------------
+# Timetables
+# ---------------------------------------------------------------------------
+class Timetable(Base):
+    """
+    A named, saved weekly timetable for one class — e.g. "P1A — Term 1".
+    The grid is `days_per_week` × `slots_per_day`; slot indexes listed in
+    `break_slots` are breaks (uniform across days). Lesson times are derived
+    from `start_time`, `period_minutes`, and `break_minutes`.
+    """
+    __tablename__ = "timetables"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    classroom_id = Column(Integer, ForeignKey("classrooms.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    term = Column(String, nullable=False)
+    academic_year = Column(String, nullable=False)
+    days_per_week = Column(Integer, default=5, nullable=False)     # 5 = Mon–Fri
+    slots_per_day = Column(Integer, default=8, nullable=False)     # grid rows incl. breaks
+    start_time = Column(String, default="08:00", nullable=False)   # first slot start, HH:MM
+    end_time = Column(String, default="13:00", nullable=False)     # school day ends, HH:MM
+    period_minutes = Column(Integer, default=45, nullable=False)
+    break_minutes = Column(Integer, default=15, nullable=False)    # legacy: generic break
+    break_slots = Column(String, default="3,6", nullable=False)    # comma-separated indexes
+    # Time-mode config: two named pauses at different times/durations.
+    # `slot_kinds` is the computed day layout, e.g. "lesson,lesson,break,lesson,lunch,lesson".
+    break1_at = Column(String, default="10:15", nullable=False)    # short break, HH:MM
+    break1_minutes = Column(Integer, default=15, nullable=False)
+    break2_at = Column(String, default="12:30", nullable=False)    # lunch, HH:MM
+    break2_minutes = Column(Integer, default=45, nullable=False)
+    slot_kinds = Column(String, nullable=True)                     # derived row kinds
+    status = Column(String, default="draft", nullable=False)       # draft | published
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class TimetableSlot(Base):
+    """One lesson placed at (day, slot_index). Empty cells simply have no row."""
+    __tablename__ = "timetable_slots"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    timetable_id = Column(Integer, ForeignKey("timetables.id", ondelete="CASCADE"), nullable=False, index=True)
+    day = Column(Integer, nullable=False)          # 0 = Monday … 5 = Saturday
+    slot_index = Column(Integer, nullable=False)   # row in the day grid
+    subject_id = Column(Integer, ForeignKey("subjects.id"), nullable=False)
+    teacher_id = Column(Integer, ForeignKey("users.id"), nullable=False)

@@ -21,6 +21,7 @@ import { Input } from '@/components/ui/Field';
 import { Alert, LoadingState, EmptyState } from '@/components/ui/Feedback';
 import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
+import { PushOptIn } from '@/components/PushOptIn';
 
 interface PlatformSchool {
   id: number;
@@ -35,15 +36,27 @@ interface PlatformSchool {
   created_at: string;
   user_count: number;
   student_count: number;
-  status: 'active' | 'suspended' | 'expired' | 'deleted';
+  subscription_starts_at?: string | null;
+  status: 'active' | 'pending' | 'scheduled' | 'suspended' | 'expired' | 'deleted';
 }
 
 const STATUS_TONE: Record<string, 'success' | 'warning' | 'danger' | 'neutral'> = {
   active: 'success',
+  pending: 'warning',
+  scheduled: 'neutral',
   suspended: 'warning',
   expired: 'danger',
   deleted: 'neutral',
 };
+
+/** A date + n days, formatted for a date input. */
+function plusDays(n: number, from?: string) {
+  const d = from ? new Date(`${from}T00:00:00`) : new Date();
+  d.setDate(d.getDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+const todayISO = () => new Date().toISOString().slice(0, 10);
 
 function fmtDate(iso?: string | null) {
   if (!iso) return '—';
@@ -69,7 +82,8 @@ export default function PlatformPage() {
   const [busy, setBusy] = useState(false);
 
   const [editForm, setEditForm] = useState({ name: '', phone: '', email: '', address: '' });
-  const [extendDays, setExtendDays] = useState('365');
+  const [extendStart, setExtendStart] = useState(todayISO());
+  const [extendUntil, setExtendUntil] = useState(plusDays(365));
   const [extendNote, setExtendNote] = useState('');
 
   const load = useCallback(async () => {
@@ -118,6 +132,7 @@ export default function PlatformPage() {
 
   const stats = {
     total: schools.length,
+    pending: schools.filter((s) => s.status === 'pending').length,
     active: schools.filter((s) => s.status === 'active').length,
     expired: schools.filter((s) => s.status === 'expired').length,
     suspended: schools.filter((s) => s.status === 'suspended').length,
@@ -149,10 +164,17 @@ export default function PlatformPage() {
         </Alert>
       )}
 
+      {/* Push opt-in: new registrations and subscription expiries are pushed
+          to this browser once enabled. */}
+      <div className="mb-6 empty:hidden">
+        <PushOptIn />
+      </div>
+
       {/* Stats */}
-      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-5">
         {[
           { label: 'Total schools', value: stats.total, icon: Building2 },
+          { label: 'Pending approval', value: stats.pending, icon: CalendarClock },
           { label: 'Active', value: stats.active, icon: PlayCircle },
           { label: 'Expired', value: stats.expired, icon: CalendarClock },
           { label: 'Suspended', value: stats.suspended, icon: PauseCircle },
@@ -213,6 +235,12 @@ export default function PlatformPage() {
                     <p className="text-sm text-ink-700">
                       {fmtDate(s.subscription_expires_at)}
                     </p>
+                    {s.subscription_starts_at &&
+                      new Date(s.subscription_starts_at) > new Date() && (
+                        <p className="text-xs text-ink-400">
+                          starts {fmtDate(s.subscription_starts_at)}
+                        </p>
+                      )}
                   </td>
                   <td>
                     <Badge tone={STATUS_TONE[s.status]}>{s.status}</Badge>
@@ -230,7 +258,13 @@ export default function PlatformPage() {
                         className="btn-icon"
                         title="Extend subscription"
                         onClick={() => {
-                          setExtendDays('365');
+                          // Still active → start after the current expiry;
+                          // expired/none → start today.
+                          const exp = s.subscription_expires_at;
+                          setExtendStart(
+                            exp && new Date(exp) > new Date() ? exp.slice(0, 10) : todayISO()
+                          );
+                          setExtendUntil(plusDays(365));
                           setExtendNote('');
                           setExtending(s);
                         }}
@@ -266,7 +300,7 @@ export default function PlatformPage() {
                       ) : (
                         <button
                           className="btn-icon text-success-600"
-                          title="Reactivate"
+                          title={s.status === 'pending' ? 'Approve school' : 'Reactivate'}
                           disabled={busy}
                           onClick={() =>
                             act(() =>
@@ -369,7 +403,8 @@ export default function PlatformPage() {
                 api(`/platform/schools/${extending.id}/subscription`, {
                   method: 'POST',
                   body: JSON.stringify({
-                    days: parseInt(extendDays, 10),
+                    start: extendStart,
+                    until: extendUntil,
                     note: extendNote || undefined,
                   }),
                 })
@@ -377,19 +412,40 @@ export default function PlatformPage() {
             }}
           >
             <p className="text-sm text-ink-600">
-              Current expiry for <strong>{extending.name}</strong>:{' '}
-              {fmtDate(extending.subscription_expires_at)}. Extra days are added
-              on top of the current expiry (or from today if already expired).
+              <strong>{extending.name}</strong> currently expires:{' '}
+              {fmtDate(extending.subscription_expires_at)}.
             </p>
-            <Input
-              label="Days to add"
-              type="number"
-              min={1}
-              max={3660}
-              value={extendDays}
-              onChange={(e) => setExtendDays(e.target.value)}
-              required
-            />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Input
+                label="Starts"
+                type="date"
+                value={extendStart}
+                onChange={(e) => setExtendStart(e.target.value)}
+                hint="Pick a future date to schedule the subscription."
+                required
+              />
+              <Input
+                label="Valid until"
+                type="date"
+                min={extendStart}
+                value={extendUntil}
+                onChange={(e) => setExtendUntil(e.target.value)}
+                required
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-ink-400">Until = start +</span>
+              {[30, 90, 365].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setExtendUntil(plusDays(d, extendStart))}
+                  className="rounded-lg border border-ink-200 px-2.5 py-1 text-xs font-medium text-ink-600 transition hover:border-brand-400 hover:text-brand-700"
+                >
+                  {d}d
+                </button>
+              ))}
+            </div>
             <Input
               label="Note (optional)"
               value={extendNote}
@@ -401,7 +457,7 @@ export default function PlatformPage() {
                 <X size={15} /> Cancel
               </Button>
               <Button type="submit" loading={busy}>
-                Extend
+                Save subscription
               </Button>
             </div>
           </form>

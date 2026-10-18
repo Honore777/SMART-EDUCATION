@@ -11,6 +11,7 @@ import {
   Wallet,
   ShieldAlert,
   BookOpen,
+  FileCheck2,
 } from 'lucide-react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { api } from '@/lib/api';
@@ -58,7 +59,16 @@ function severityTone(severity?: string | null): 'danger' | 'warning' | 'neutral
   return 'neutral';
 }
 
-type TabKey = 'attendance' | 'marks' | 'fees' | 'discipline';
+type TabKey = 'attendance' | 'marks' | 'fees' | 'discipline' | 'reports';
+
+interface CardBatch {
+  id: number;
+  title: string;
+  term: string;
+  academic_year: string;
+  classroom_name: string;
+  published_at: string | null;
+}
 
 /**
  * One child's complete record, for their parent only.
@@ -75,6 +85,7 @@ export default function ChildDetailPage() {
   const studentId = params?.studentId as string;
 
   const [child, setChild] = useState<ChildDetail | null>(null);
+  const [cardBatches, setCardBatches] = useState<CardBatch[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<TabKey>('attendance');
@@ -86,16 +97,20 @@ export default function ChildDetailPage() {
       .then(setChild)
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false));
+    api<CardBatch[]>(`/marks/students/${studentId}/cards`)
+      .then(setCardBatches)
+      .catch(() => setCardBatches([]));
   }, [studentId]);
 
   const tabs = useMemo(
     () => [
       { key: 'attendance' as const, label: t('tab_attendance'), icon: CalendarCheck, count: child?.attendance_log.length ?? 0 },
       { key: 'marks' as const, label: t('tab_marks'), icon: GraduationCap, count: child?.marks.length ?? 0 },
+      { key: 'reports' as const, label: t('tab_reports'), icon: FileCheck2, count: cardBatches.length },
       { key: 'fees' as const, label: t('tab_fees'), icon: Wallet, count: child?.payments.length ?? 0 },
       { key: 'discipline' as const, label: t('tab_discipline'), icon: ShieldAlert, count: child?.incidents.length ?? 0 },
     ],
-    [child, t]
+    [child, cardBatches, t]
   );
 
   if (loading) {
@@ -389,6 +404,50 @@ export default function ChildDetailPage() {
             </Card>
           )}
         </div>
+      )}
+
+      {/* --- Report cards --------------------------------------------------- */}
+      {tab === 'reports' && (
+        <Card flush>
+          <div className="border-b border-ink-100 p-5">
+            <h2 className="text-sm font-semibold text-ink-900">{t('report_cards_title')}</h2>
+            <p className="mt-0.5 text-sm text-ink-500">{t('report_cards_hint')}</p>
+          </div>
+          {cardBatches.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                icon={<FileCheck2 size={24} />}
+                title={t('no_report_cards')}
+                description={t('no_report_cards_hint')}
+              />
+            </div>
+          ) : (
+            <ul className="divide-y divide-ink-100">
+              {cardBatches.map((b) => (
+                <li key={b.id}>
+                  <Link
+                    href={`/my-children/${studentId}/report-cards/${b.id}`}
+                    className="flex items-center justify-between gap-3 px-5 py-4 transition hover:bg-ink-50/60"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
+                        <FileCheck2 size={16} />
+                      </span>
+                      <div>
+                        <p className="font-medium text-ink-900">{b.title}</p>
+                        <p className="text-xs text-ink-500">
+                          {b.classroom_name} · {b.term} · {b.academic_year}
+                          {b.published_at && ` · ${formatDate(b.published_at)}`}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-sm font-medium text-brand-600">{t('view_card')}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
       )}
 
       {/* --- Fees ------------------------------------------------------------ */}

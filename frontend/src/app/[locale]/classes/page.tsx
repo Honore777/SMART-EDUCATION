@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { api } from '@/lib/api';
+import { roleLabel } from '@/lib/navigation';
 import {
   Button,
   Card,
@@ -39,6 +40,7 @@ interface Assignment {
   subject_name: string;
   teacher_id: number;
   teacher_name: string;
+  periods_per_week: number;
 }
 
 /** Staff who may lead a class or teach a subject. */
@@ -59,8 +61,8 @@ export default function ClassesPage() {
   const [classForm, setClassForm] = useState({ name: '', level: '', head_of_class_id: '', academic_year: '' });
   const [subjectOpen, setSubjectOpen] = useState(false);
   const [subjectForm, setSubjectForm] = useState({ name: '', code: '' });
-  const [assignOpen, setAssignOpen] = useState(false);
-  const [assignForm, setAssignForm] = useState({ classroom_id: '', subject_id: '', teacher_id: '' });
+  const [assignModal, setAssignModal] = useState<'closed' | 'new' | Assignment>('closed');
+  const [assignForm, setAssignForm] = useState({ classroom_id: '', subject_id: '', teacher_id: '', periods_per_week: '4' });
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -187,17 +189,21 @@ export default function ClassesPage() {
     setSaving(true);
     setFormError('');
     try {
-      await api('/academic/assignments', {
-        method: 'POST',
-        body: JSON.stringify({
-          classroom_id: parseInt(assignForm.classroom_id, 10),
-          subject_id: parseInt(assignForm.subject_id, 10),
-          teacher_id: parseInt(assignForm.teacher_id, 10),
-        }),
+      const body = JSON.stringify({
+        classroom_id: parseInt(assignForm.classroom_id, 10),
+        subject_id: parseInt(assignForm.subject_id, 10),
+        teacher_id: parseInt(assignForm.teacher_id, 10),
+        periods_per_week: Math.max(0, parseInt(assignForm.periods_per_week, 10) || 0),
       });
-      toast.success('Teacher assigned');
-      setAssignForm({ classroom_id: '', subject_id: '', teacher_id: '' });
-      setAssignOpen(false);
+      if (editingAssignment) {
+        await api(`/academic/assignments/${editingAssignment.id}`, { method: 'PATCH', body });
+        toast.success('Assignment updated');
+      } else {
+        await api('/academic/assignments', { method: 'POST', body });
+        toast.success('Teacher assigned');
+      }
+      setAssignForm({ classroom_id: '', subject_id: '', teacher_id: '', periods_per_week: '4' });
+      setAssignModal('closed');
       load(year);
     } catch (err) {
       setFormError((err as Error).message);
@@ -217,6 +223,32 @@ export default function ClassesPage() {
   };
 
   const editingClass = classModal !== 'new' && classModal !== 'closed' ? classModal : null;
+  const editingAssignment = assignModal !== 'new' && assignModal !== 'closed' ? assignModal : null;
+
+  const openNewAssignment = () => {
+    setAssignForm({ classroom_id: '', subject_id: '', teacher_id: '', periods_per_week: '4' });
+    setFormError('');
+    setAssignModal('new');
+  };
+
+  const openEditAssignment = (row: Assignment) => {
+    setAssignForm({
+      classroom_id: String(row.classroom_id),
+      subject_id: String(row.subject_id),
+      teacher_id: String(row.teacher_id),
+      periods_per_week: String(row.periods_per_week ?? 4),
+    });
+    setFormError('');
+    setAssignModal(row);
+  };
+
+  // Which role change (if any) saving this class will trigger, so the office
+  // sees it before clicking Save rather than discovering it in Staff Accounts.
+  const pendingHead = staff.find((u) => String(u.id) === classForm.head_of_class_id);
+  const headRoleHint =
+    pendingHead?.role === 'teacher'
+      ? `${pendingHead.full_name} is currently a teacher — saving will promote them to head of class automatically.`
+      : null;
 
   const classColumns: Column<Classroom>[] = [
     { key: 'name', header: 'Class', render: (row) => <span className="font-medium text-ink-900">{row.name}</span> },
@@ -254,19 +286,36 @@ export default function ClassesPage() {
     { key: 'subject', header: 'Subject', render: (row) => row.subject_name },
     { key: 'teacher', header: 'Teacher', render: (row) => row.teacher_name },
     {
+      key: 'periods',
+      header: 'Lessons/week',
+      hideOnMobile: true,
+      render: (row) => <Badge tone="neutral">{row.periods_per_week ?? 4}×</Badge>,
+    },
+    {
       key: 'actions',
       header: <span className="sr-only">Actions</span>,
       align: 'right',
       render: (row) => (
-        <button
-          type="button"
-          onClick={() => removeAssignment(row.id)}
-          className="btn-icon hover:text-danger-600"
-          title="Remove assignment"
-          aria-label={`Remove ${row.subject_name} assignment`}
-        >
-          <Trash2 size={16} />
-        </button>
+        <div className="flex justify-end gap-1">
+          <button
+            type="button"
+            onClick={() => openEditAssignment(row)}
+            className="btn-icon"
+            title="Edit assignment"
+            aria-label={`Edit ${row.subject_name} assignment`}
+          >
+            <Pencil size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => removeAssignment(row.id)}
+            className="btn-icon hover:text-danger-600"
+            title="Remove assignment"
+            aria-label={`Remove ${row.subject_name} assignment`}
+          >
+            <Trash2 size={16} />
+          </button>
+        </div>
       ),
     },
   ];
@@ -339,11 +388,7 @@ export default function ClassesPage() {
           <h2 className="flex items-center gap-2 font-semibold text-ink-900">
             <UserCheck size={18} className="text-ink-400" /> Teaching assignments
           </h2>
-          <Button
-            size="sm"
-            onClick={() => { setAssignForm({ classroom_id: '', subject_id: '', teacher_id: '' }); setFormError(''); setAssignOpen(true); }}
-            icon={<Plus size={15} />}
-          >
+          <Button size="sm" onClick={openNewAssignment} icon={<Plus size={15} />}>
             Assign teacher
           </Button>
         </div>
@@ -370,10 +415,17 @@ export default function ClassesPage() {
             <Input label="Class name" value={classForm.name} onChange={(e) => setClassForm({ ...classForm, name: e.target.value })} placeholder="e.g. P5 A" autoFocus required />
             <Input label="Level" value={classForm.level} onChange={(e) => setClassForm({ ...classForm, level: e.target.value })} placeholder="e.g. Primary 5" required />
           </div>
-          <Select label="Head of class" value={classForm.head_of_class_id} onChange={(e) => setClassForm({ ...classForm, head_of_class_id: e.target.value })}>
+          <Select
+            label="Head of class"
+            value={classForm.head_of_class_id}
+            onChange={(e) => setClassForm({ ...classForm, head_of_class_id: e.target.value })}
+            hint={headRoleHint ?? 'Their account role is kept in step automatically — no need to edit it in Staff Accounts.'}
+          >
             <option value="">Not assigned</option>
             {teachers.map((u) => (
-              <option key={u.id} value={u.id}>{u.full_name}</option>
+              <option key={u.id} value={u.id}>
+                {u.full_name} · {roleLabel(u.role)}
+              </option>
             ))}
           </Select>
           <Select label="Academic year" value={classForm.academic_year} onChange={(e) => setClassForm({ ...classForm, academic_year: e.target.value })} required>
@@ -402,7 +454,16 @@ export default function ClassesPage() {
       </Modal>
 
       {/* Assignment */}
-      <Modal open={assignOpen} onClose={() => setAssignOpen(false)} title="Assign teacher" description="Pick the class, the subject, and the teacher.">
+      <Modal
+        open={assignModal !== 'closed'}
+        onClose={() => setAssignModal('closed')}
+        title={editingAssignment ? 'Edit assignment' : 'Assign teacher'}
+        description={
+          editingAssignment
+            ? 'Change the teacher, subject, or class. Marks and registers already recorded are kept.'
+            : 'Pick the class, the subject, and the teacher.'
+        }
+      >
         <form onSubmit={saveAssignment} className="space-y-5">
           {formError && <Alert tone="danger">{formError}</Alert>}
           <Select label="Class" value={assignForm.classroom_id} onChange={(e) => setAssignForm({ ...assignForm, classroom_id: e.target.value })} required>
@@ -423,9 +484,14 @@ export default function ClassesPage() {
               <option key={u.id} value={u.id}>{u.full_name}</option>
             ))}
           </Select>
+          <div>
+            <Input label="Lessons per week" type="number" min={0} max={20} value={assignForm.periods_per_week}
+              onChange={(e) => setAssignForm({ ...assignForm, periods_per_week: e.target.value })} required />
+            <p className="mt-1 text-xs text-ink-400">How many times a week this teacher takes this subject — used by the timetable generator.</p>
+          </div>
           <div className="flex justify-end gap-3 pt-1">
-            <Button type="button" variant="secondary" onClick={() => setAssignOpen(false)}>Cancel</Button>
-            <Button type="submit" loading={saving}>Assign</Button>
+            <Button type="button" variant="secondary" onClick={() => setAssignModal('closed')}>Cancel</Button>
+            <Button type="submit" loading={saving}>{editingAssignment ? 'Save changes' : 'Assign'}</Button>
           </div>
         </form>
       </Modal>

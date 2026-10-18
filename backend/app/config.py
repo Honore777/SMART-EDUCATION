@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     firebase_credentials_json: str | None = None
     resend_api_key: str | None = None
     sender_email: str = "noreply@smarteducation.com"
+    # Vendor contact shown to schools awaiting approval after registration.
+    support_email: str = "transeffex@gmail.com"
+    support_phone: str = "0781290496"
+    # Trial days granted when the platform owner approves a new school.
+    trial_days: int = 30
     twilio_sid: str | None = None
     twilio_token: str | None = None
     twilio_phone: str | None = None

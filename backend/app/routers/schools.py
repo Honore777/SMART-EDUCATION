@@ -15,6 +15,7 @@ from app.dependencies import get_db
 from app.models import School, User, Student
 from app import schemas
 from app.audit import record_audit
+from app.scoping import STAFF_ROLES
 from app.storage import upload_school_logo, delete_school_logo
 
 
@@ -22,17 +23,16 @@ router = APIRouter(prefix="/schools", tags=["Schools"])
 
 # Any school staff member may read their own school's public profile —
 # the dashboard shows the logo, name, and contact details to everyone.
-STAFF_READERS = (
-    "owner", "admin", "head_of_class", "teacher", "finance",
-    "discipline", "discipline_manager", "store", "librarian",
-)
+STAFF_READERS = STAFF_ROLES
 
 
 def _status(school: School) -> str:
     if school.deleted_at is not None:
         return "deleted"
     if not school.active:
-        return "suspended"
+        return "pending" if school.subscription_expires_at is None else "suspended"
+    if school.subscription_starts_at and school.subscription_starts_at > datetime.utcnow():
+        return "scheduled"
     if school.subscription_expires_at and school.subscription_expires_at < datetime.utcnow():
         return "expired"
     return "active"
@@ -54,9 +54,14 @@ async def _settings_out(db: AsyncSession, school: School) -> schemas.SchoolSetti
         slug=school.slug,
         address=school.address,
         phone=school.phone,
+        phone_alt=school.phone_alt,
         email=school.email,
+        district=school.district,
+        motto=school.motto,
+        headteacher_name=school.headteacher_name,
         logo_url=school.logo_url,
         active=school.active,
+        subscription_starts_at=school.subscription_starts_at,
         subscription_expires_at=school.subscription_expires_at,
         created_at=school.created_at,
         status=_status(school),

@@ -11,10 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import func
 from app.auth import RoleChecker, TokenPayload
+from app.config import settings
 from app.dependencies import get_db
 from app.models import School, User, Student
 from app import schemas
 from app.audit import record_audit
+from app.subscription_watch import notify_newly_expired
 
 
 router = APIRouter(prefix="/platform", tags=["Platform"])
@@ -26,7 +28,10 @@ def _status(school: School) -> str:
     if school.deleted_at is not None:
         return "deleted"
     if not school.active:
-        return "suspended"
+        # Never activated: registered but still awaiting platform approval.
+        return "pending" if school.subscription_expires_at is None else "suspended"
+    if school.subscription_starts_at and school.subscription_starts_at > datetime.utcnow():
+        return "scheduled"
     if school.subscription_expires_at and school.subscription_expires_at < datetime.utcnow():
         return "expired"
     return "active"
@@ -54,6 +59,7 @@ async def _to_out(db: AsyncSession, school: School) -> schemas.PlatformSchoolOut
         phone=school.phone,
         email=school.email,
         active=school.active,
+        subscription_starts_at=school.subscription_starts_at,
         subscription_expires_at=school.subscription_expires_at,
         deleted_at=school.deleted_at,
         created_at=school.created_at,
@@ -70,6 +76,10 @@ async def list_schools(
     token: TokenPayload = Depends(OWNER),
 ):
     """Every registered school with usage counts and computed status."""
+    # Opening the console doubles as an expiry sweep — a school that lapsed
+    # since the hourly tick notifies here instead of waiting.
+    await notify_newly_expired(db)
+
     q = select(School).order_by(School.created_at.desc())
     if not include_deleted:
         q = q.where(School.deleted_at.is_(None))
@@ -102,6 +112,7 @@ async def list_schools(
             phone=s.phone,
             email=s.email,
             active=s.active,
+            subscription_starts_at=s.subscription_starts_at,
             subscription_expires_at=s.subscription_expires_at,
             deleted_at=s.deleted_at,
             created_at=s.created_at,
@@ -147,19 +158,50 @@ async def extend_subscription(
     token: TokenPayload = Depends(OWNER),
 ):
     """
-    Record or extend a subscription. Extends from the current expiry when it is
-    still in the future, otherwise from today.
+    Record or extend a subscription. Either `days` — added onto the current
+    expiry (or from today when expired) — or an explicit `until` date that
+    becomes the new expiry, end of day.
     """
     school = await _get_school(db, school_id)
-    base = school.subscription_expires_at
-    if base is None or base < datetime.utcnow():
-        base = datetime.utcnow()
-    school.subscription_expires_at = base + timedelta(days=payload.days)
+
+    if payload.until is not None:
+        new_expiry = datetime.combine(payload.until, datetime.max.time())
+        if payload.start is not None:
+            new_start = datetime.combine(payload.start, datetime.min.time())
+            if new_start >= new_expiry:
+                raise HTTPException(
+                    status_code=400,
+                    detail="The start date must be before the end date.",
+                )
+            school.subscription_starts_at = new_start
+        else:
+            school.subscription_starts_at = None
+        if new_expiry <= datetime.utcnow():
+            raise HTTPException(
+                status_code=400, detail="The new expiry date must be in the future."
+            )
+        school.subscription_expires_at = new_expiry
+        what = (f"{payload.start.isoformat()} → {payload.until.isoformat()}"
+                if payload.start else f"until {payload.until.isoformat()}")
+    elif payload.days is not None:
+        base = school.subscription_expires_at
+        if base is None or base < datetime.utcnow():
+            base = datetime.utcnow()
+        school.subscription_expires_at = base + timedelta(days=payload.days)
+        school.subscription_starts_at = None
+        what = f"by {payload.days} day(s)"
+    else:
+        raise HTTPException(
+            status_code=400, detail="Provide either 'days' or an 'until' date."
+        )
+
+    # Renewal resets the notice flag so a future lapse notifies again.
+    school.expiry_notice_sent_at = None
 
     await record_audit(
         db, token, action="platform.subscription.extend",
         entity_type="school", entity_id=school.id,
-        summary=f"Extended {school.name} subscription by {payload.days} day(s)"
+        summary=f"Extended {school.name} subscription {what}"
                 + (f" — {payload.note}" if payload.note else ""),
         request=request,
     )
@@ -196,13 +238,26 @@ async def activate_school(
     db: AsyncSession = Depends(get_db),
     token: TokenPayload = Depends(OWNER),
 ):
-    """Reactivate a suspended school."""
+    """
+    Approve a pending school or reactivate a suspended one. Approving a
+    school that has never been activated starts its trial clock now, so it
+    loses nothing while waiting for review.
+    """
     school = await _get_school(db, school_id)
     school.active = True
+    school.subscription_starts_at = None
+    school.expiry_notice_sent_at = None
+    started_trial = school.subscription_expires_at is None
+    if started_trial:
+        school.subscription_expires_at = (
+            datetime.utcnow() + timedelta(days=settings.trial_days)
+        )
     await record_audit(
         db, token, action="platform.school.activate",
         entity_type="school", entity_id=school.id,
-        summary=f"Reactivated school {school.name}",
+        summary=(f"Approved school {school.name} — {settings.trial_days}-day "
+                 f"trial started" if started_trial
+                 else f"Reactivated school {school.name}"),
         request=request,
     )
     await db.commit()
@@ -241,6 +296,7 @@ async def restore_school(
     """Undo a soft delete."""
     school = await _get_school(db, school_id)
     school.deleted_at = None
+    school.expiry_notice_sent_at = None
     await record_audit(
         db, token, action="platform.school.restore",
         entity_type="school", entity_id=school.id,

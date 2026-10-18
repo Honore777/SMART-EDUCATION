@@ -8,7 +8,7 @@ Authentication router.
 - /seed is a one-time bootstrap that creates the platform owner account.
 """
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -19,16 +19,15 @@ from app.auth import (
     TokenPayload, decode_request_token,
 )
 from app.dependencies import get_db, get_current_token
-from app.models import User, School, UserRole, Notification
+from app.models import User, School, UserRole
 from app import schemas
 from app.audit import record_audit
 from app.config import settings
 from app.database import AsyncSessionLocal
+from app.notifications import notify_user
 
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
-
-TRIAL_DAYS = 30
 
 
 class LoginPayload(BaseModel):
@@ -79,7 +78,20 @@ def _check_school_access(school: School | None) -> None:
     if school.deleted_at is not None:
         raise HTTPException(status_code=403, detail="This school account has been removed")
     if not school.active:
+        # Never activated = registered but still awaiting platform approval.
+        if school.subscription_expires_at is None:
+            raise HTTPException(
+                status_code=403,
+                detail="Your school registration is awaiting approval. "
+                       "SmartEducation will contact you shortly.",
+            )
         raise HTTPException(status_code=403, detail="This school account is suspended")
+    if school.subscription_starts_at and school.subscription_starts_at > datetime.utcnow():
+        raise HTTPException(
+            status_code=403,
+            detail=f"This school's subscription starts on "
+                   f"{school.subscription_starts_at:%d %b %Y}.",
+        )
     if school.subscription_expires_at and school.subscription_expires_at < datetime.utcnow():
         raise HTTPException(
             status_code=403,
@@ -179,13 +191,19 @@ async def change_password(
         await session.close()
 
 
-@router.post("/register-school", response_model=schemas.TokenResponse, status_code=201)
-async def register_school(payload: schemas.SchoolRegisterRequest, response: Response):
+@router.post(
+    "/register-school",
+    response_model=schemas.SchoolRegisterResponse,
+    status_code=201,
+)
+async def register_school(payload: schemas.SchoolRegisterRequest):
     """
     Public school self-registration.
 
-    Creates the tenant, makes the registrant its admin, starts a trial
-    subscription, notifies every platform owner, and signs the admin in.
+    The school is created *inactive* — no sign-in, no trial clock — until a
+    platform owner approves it from the console. Every platform owner gets an
+    in-app + push notification with the school's contact details so they can
+    reach out, approve, and let the school sign in.
     """
 
     email = payload.admin_email.strip().lower()
@@ -200,8 +218,8 @@ async def register_school(payload: schemas.SchoolRegisterRequest, response: Resp
             slug=await _unique_slug(session, payload.school_name),
             email=email,
             phone=payload.admin_phone,
-            active=True,
-            subscription_expires_at=datetime.utcnow() + timedelta(days=TRIAL_DAYS),
+            active=False,
+            subscription_expires_at=None,
         )
         session.add(school)
         await session.flush()
@@ -219,31 +237,28 @@ async def register_school(payload: schemas.SchoolRegisterRequest, response: Resp
         session.add(admin)
         await session.flush()
 
-        # Notify every platform owner that a new school signed up.
+        # Alert every platform owner (in-app + push) with enough detail to
+        # contact the school without opening the console.
         owners = await session.execute(
             select(User).where(User.role == UserRole.PLATFORM_OWNER)
         )
+        phone = f" / {admin.phone}" if admin.phone else ""
         for owner in owners.scalars().all():
-            session.add(Notification(
-                tenant_id=None,
-                user_id=owner.id,
-                title="New school registered",
-                body=f"{school.name} just created an account. "
-                     f"Admin: {admin.full_name} ({admin.email}). "
-                     f"Trial ends {school.subscription_expires_at:%d %b %Y}.",
-                channel="in_app",
-                data=f'{{"school_id": {school.id}}}',
-            ))
+            await notify_user(
+                session, None, owner.id,
+                "New school awaiting approval",
+                f"{school.name} registered and is waiting for activation. "
+                f"Contact: {admin.full_name} — {admin.email}{phone}.",
+                data={"school_id": school.id},
+            )
 
         await session.commit()
-
-        token = create_access_token(admin.id, school.id, admin.role.value)
-        _set_auth_cookie(response, token)
-        return schemas.TokenResponse(
-            access_token=token,
-            role=admin.role.value,
-            tenant_id=school.id,
-            user_id=admin.id,
+        return schemas.SchoolRegisterResponse(
+            message="Your school registration was received and is awaiting "
+                    "approval. Our team will contact you shortly.",
+            school_name=school.name,
+            support_email=settings.support_email,
+            support_phone=settings.support_phone,
         )
     finally:
         await session.close()

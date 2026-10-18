@@ -4,7 +4,7 @@ Pydantic schemas used for request validation and API responses.
 from datetime import date, datetime
 from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field
-from typing import List, Optional
+from typing import Dict, List, Optional
 from app.models import UserRole, AssessmentType, AttendanceStatus
 
 
@@ -63,9 +63,22 @@ class PlatformSchoolUpdate(BaseModel):
 
 
 class SubscriptionExtend(BaseModel):
-    """Record or extend a school's subscription."""
-    days: int = Field(..., ge=1, le=3660)
+    """
+    Record or extend a school's subscription. Either `days` (added onto the
+    current expiry, or from today when expired) or an explicit `until` date.
+    """
+    days: Optional[int] = Field(default=None, ge=1, le=3660)
+    start: Optional[DateOnly] = None
+    until: Optional[DateOnly] = None
     note: Optional[str] = None
+
+
+class SchoolRegisterResponse(BaseModel):
+    """Returned after self-registration: the school awaits platform approval."""
+    message: str
+    school_name: str
+    support_email: str
+    support_phone: str
 
 
 class PlatformSchoolOut(BaseModel):
@@ -77,12 +90,13 @@ class PlatformSchoolOut(BaseModel):
     phone: Optional[str]
     email: Optional[str]
     active: bool
+    subscription_starts_at: Optional[datetime] = None
     subscription_expires_at: Optional[datetime]
     deleted_at: Optional[datetime]
     created_at: datetime
     user_count: int = 0
     student_count: int = 0
-    status: str  # active | suspended | expired | deleted
+    status: str  # active | pending | scheduled | suspended | expired | deleted
 
 
 class PasswordChange(BaseModel):
@@ -170,9 +184,14 @@ class SchoolOut(BaseModel):
     slug: str
     address: Optional[str]
     phone: Optional[str]
+    phone_alt: Optional[str] = None
     email: Optional[str]
+    district: Optional[str] = None
+    motto: Optional[str] = None
+    headteacher_name: Optional[str] = None
     logo_url: Optional[str] = None
     active: bool
+    subscription_starts_at: Optional[datetime] = None
     subscription_expires_at: Optional[datetime] = None
     created_at: datetime
 
@@ -184,7 +203,11 @@ class SchoolUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=3)
     address: Optional[str] = None
     phone: Optional[str] = None
+    phone_alt: Optional[str] = None
     email: Optional[str] = None
+    district: Optional[str] = None
+    motto: Optional[str] = None
+    headteacher_name: Optional[str] = None
 
 
 class SchoolSettingsOut(SchoolOut):
@@ -234,6 +257,16 @@ class ClassSubjectAssign(BaseModel):
     classroom_id: int
     subject_id: int
     teacher_id: int
+    # Weekly lesson load for the timetable generator; each school sets its own.
+    periods_per_week: int = 4
+
+
+class ClassSubjectUpdate(BaseModel):
+    """Edit an existing assignment. Any subset of fields may be changed."""
+    classroom_id: Optional[int] = None
+    subject_id: Optional[int] = None
+    teacher_id: Optional[int] = None
+    periods_per_week: Optional[int] = None
 
 
 class ClassroomUpdate(BaseModel):
@@ -251,6 +284,7 @@ class AssignmentOut(BaseModel):
     subject_name: str
     teacher_id: int
     teacher_name: str
+    periods_per_week: int = 4
 
 
 # ---------------------------------------------------------------------------
@@ -280,6 +314,7 @@ class StudentOut(BaseModel):
     parent_id: Optional[int]
     active: bool
     photo_url: Optional[str] = None
+    opening_balance: Optional[Decimal] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -294,8 +329,189 @@ class StudentUpdate(BaseModel):
     active: Optional[bool] = None
 
 
+# ---------------------------------------------------------------------------
+# Student bulk import (Excel / CSV onboarding)
+# ---------------------------------------------------------------------------
+class ImportRow(BaseModel):
+    """One parsed spreadsheet row. All fields optional — the parser is
+    forgiving; validation happens in preview and again in commit."""
+    row_index: int
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    gender: Optional[str] = None
+    date_of_birth: Optional[date] = None
+    unique_key: Optional[str] = None
+
+
+class ImportRowPreview(ImportRow):
+    # new | existing | duplicate | invalid
+    status: str
+    message: Optional[str] = None
+    matched_student_id: Optional[int] = None
+    matched_student: Optional[str] = None
+    suggested_key: Optional[str] = None
+
+
+class ImportPreviewResult(BaseModel):
+    classroom_id: int
+    rows: List[ImportRowPreview]
+    new: int
+    existing: int
+    duplicates: int
+    invalid: int
+    # Column-mapping support: always populated so the UI can show/adjust the
+    # detected mapping; needs_mapping=True means auto-detection failed and the
+    # user must choose columns before previewing again.
+    headers: Optional[List[str]] = None
+    sample_rows: Optional[List[List[str]]] = None
+    auto_map: Optional[dict] = None
+    needs_mapping: bool = False
+
+
+class ImportCommitRow(ImportRow):
+    # create | link | skip
+    action: str = "create"
+    link_student_id: Optional[int] = None
+
+
+class ImportCommitRequest(BaseModel):
+    classroom_id: int
+    rows: List[ImportCommitRow]
+
+
+class ImportFailure(BaseModel):
+    row_index: int
+    name: str
+    reason: str
+
+
+class ImportCommitResult(BaseModel):
+    created: int
+    linked: int
+    skipped: int
+    failed: List[ImportFailure]
+
+
 class StudentList(BaseModel):
     items: List[StudentOut]
+
+
+# ---------------------------------------------------------------------------
+# Staff (teacher) bulk import
+# ---------------------------------------------------------------------------
+class TeacherImportRow(BaseModel):
+    row_index: int
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+
+
+class TeacherImportRowPreview(TeacherImportRow):
+    # new | existing | invalid
+    status: str
+    message: Optional[str] = None
+    matched_user_id: Optional[int] = None
+    matched_user: Optional[str] = None
+    signin_hint: Optional[str] = None  # the email/sign-in id that will be used
+
+
+class TeacherImportPreviewResult(BaseModel):
+    rows: List[TeacherImportRowPreview]
+    new: int
+    existing: int
+    invalid: int
+    headers: Optional[List[str]] = None
+    sample_rows: Optional[List[List[str]]] = None
+    auto_map: Optional[dict] = None
+    needs_mapping: bool = False
+
+
+class TeacherImportCommitRow(TeacherImportRow):
+    action: str = "create"  # create | skip
+
+
+class TeacherImportCommitRequest(BaseModel):
+    rows: List[TeacherImportCommitRow]
+
+
+class CredentialRow(BaseModel):
+    name: str
+    signin: str
+    password: str
+
+
+class TeacherImportCommitResult(BaseModel):
+    created: int
+    skipped: int
+    failed: List[ImportFailure]
+    credentials: List[CredentialRow]
+
+
+# ---------------------------------------------------------------------------
+# Opening-balance import (finance onboarding — keyed by admission number)
+# ---------------------------------------------------------------------------
+class BalanceImportRow(BaseModel):
+    row_index: int
+    admission_no: Optional[str] = None
+    amount: Optional[Decimal] = None
+    note: Optional[str] = None
+
+
+class BalanceImportRowPreview(BalanceImportRow):
+    # new | invalid
+    status: str
+    message: Optional[str] = None
+    matched_student_id: Optional[int] = None
+    matched_student: Optional[str] = None
+
+
+class BalanceImportPreviewResult(BaseModel):
+    rows: List[BalanceImportRowPreview]
+    ready: int
+    invalid: int
+    headers: Optional[List[str]] = None
+    sample_rows: Optional[List[List[str]]] = None
+    auto_map: Optional[dict] = None
+    needs_mapping: bool = False
+
+
+class BalanceImportCommitRow(BalanceImportRow):
+    action: str = "write"  # write | skip
+
+
+class BalanceImportCommitRequest(BaseModel):
+    rows: List[BalanceImportCommitRow]
+
+
+class BalanceImportCommitResult(BaseModel):
+    written: int
+    skipped: int
+    failed: List[ImportFailure]
+
+
+# ---------------------------------------------------------------------------
+# Bulk photo import — zip of images named <admission_no>.<ext>
+# ---------------------------------------------------------------------------
+class PhotoMatchRow(BaseModel):
+    filename: str
+    admission_no: str
+    # matched | unmatched | duplicate
+    status: str
+    student_id: Optional[int] = None
+    student_name: Optional[str] = None
+    message: Optional[str] = None
+
+
+class PhotoPreviewResult(BaseModel):
+    matched: List[PhotoMatchRow]
+    unmatched: List[PhotoMatchRow]
+    matched_count: int
+    unmatched_count: int
+
+
+class PhotoCommitResult(BaseModel):
+    uploaded: int
+    failed: List[ImportFailure]
 
 
 class StudentSuggestion(BaseModel):
@@ -658,6 +874,30 @@ class AttendanceSummary(BaseModel):
     excused: int
 
 
+class AttendanceLogRow(BaseModel):
+    """One register line with everything needed to display it."""
+    id: int
+    student_id: int
+    student_name: str
+    student_key: str
+    photo_url: Optional[str] = None
+    subject_id: Optional[int]
+    subject_name: Optional[str]
+    date: DateOnly
+    status: str
+    note: Optional[str]
+    recorded_by_name: Optional[str]
+    recorded_at: datetime
+
+
+class AttendanceLog(BaseModel):
+    rows: List[AttendanceLogRow]
+    present: int
+    absent: int
+    late: int
+    excused: int
+
+
 # ---------------------------------------------------------------------------
 # Marks / Assessments
 # ---------------------------------------------------------------------------
@@ -704,11 +944,244 @@ class AssessmentFilter(BaseModel):
 class StudentSubjectAverage(BaseModel):
     student_id: int
     student_name: str
+    student_key: Optional[str] = None
+    photo_url: Optional[str] = None
     subject: str
     average: float
     max_score: float
     percentage: float
     standing: str  # strong / average / weak
+
+
+class AssessmentUpdate(BaseModel):
+    """Correct a recorded mark. Identity fields (student/subject/class) are fixed."""
+    title: Optional[str] = None
+    type: Optional[AssessmentType] = None
+    score: Optional[Decimal] = None
+    max_score: Optional[Decimal] = None
+    weight: Optional[Decimal] = None
+    date: Optional[DateOnly] = None
+
+
+class AssessmentRow(AssessmentOut):
+    """A mark with the display context the sheet needs."""
+    student_name: str
+    student_key: str
+    photo_url: Optional[str] = None
+    subject_name: str
+    recorded_by_name: Optional[str] = None
+
+
+class ClassReportSubjectCell(BaseModel):
+    percentage: Optional[float]
+    quiz: Optional[float] = None
+    test: Optional[float] = None
+    exam: Optional[float] = None
+    assessments: int = 0
+
+
+class ClassReportRow(BaseModel):
+    student_id: int
+    student_name: str
+    student_key: str
+    photo_url: Optional[str] = None
+    subjects: Dict[int, ClassReportSubjectCell]
+    average: Optional[float]
+    rank: Optional[int]
+    standing: str
+    subjects_counted: int
+
+
+class ClassReportOut(BaseModel):
+    classroom_id: int
+    classroom_name: str
+    term: str
+    academic_year: str
+    weights: Dict[str, float]
+    subjects: List[SubjectOut]
+    rows: List[ClassReportRow]
+    students_total: int
+    students_ranked: int
+    class_average: Optional[float]
+
+
+# ---------------------------------------------------------------------------
+# Assessment events and the report-card workflow
+# ---------------------------------------------------------------------------
+class AssessmentEventOut(BaseModel):
+    """One named sitting a teacher can tick for a report batch."""
+    id: int
+    classroom_id: int
+    subject_id: int
+    subject_name: str
+    type: str
+    title: Optional[str]
+    term: str
+    academic_year: str
+    date: Optional[DateOnly]
+    marked_count: int
+    average_pct: Optional[float]
+    created_by_name: Optional[str] = None
+
+
+class AssessmentEventUpdate(BaseModel):
+    """Rename an event or fix its category — applies to every mark inside."""
+    title: Optional[str] = None
+    type: Optional[AssessmentType] = None
+    date: Optional[DateOnly] = None
+
+
+class ReportBatchCreate(BaseModel):
+    classroom_id: int
+    term: str
+    academic_year: str
+    title: str
+
+
+class ReportBatchUpdate(BaseModel):
+    title: Optional[str] = None
+    status: Optional[str] = None  # open | frozen | published
+    quiz_weight: Optional[float] = None
+    test_weight: Optional[float] = None
+    exam_weight: Optional[float] = None
+
+
+class SubjectSubmissionOut(BaseModel):
+    """How far one subject's teacher is in a batch: pending → submitted."""
+    subject_id: int
+    subject_name: str
+    teacher_id: Optional[int] = None
+    teacher_name: Optional[str] = None
+    status: str  # pending | draft | submitted | returned
+    event_count: int = 0
+    submitted_at: Optional[datetime] = None
+
+
+class ReportBatchOut(BaseModel):
+    id: int
+    classroom_id: int
+    classroom_name: str
+    term: str
+    academic_year: str
+    title: str
+    status: str
+    quiz_weight: float
+    test_weight: float
+    exam_weight: float
+    created_by_name: Optional[str] = None
+    created_at: datetime
+    frozen_by_name: Optional[str] = None
+    frozen_at: Optional[datetime] = None
+    published_at: Optional[datetime] = None
+    subjects_expected: int = 0
+    subjects_submitted: int = 0
+
+
+class ReportBatchDetail(ReportBatchOut):
+    submissions: List[SubjectSubmissionOut] = []
+
+
+class SelectionUpsert(BaseModel):
+    event_ids: List[int] = []
+    submit: bool = False
+    note: Optional[str] = None
+
+
+class SelectionOut(BaseModel):
+    id: int
+    batch_id: int
+    subject_id: int
+    subject_name: str
+    teacher_id: int
+    teacher_name: str
+    status: str
+    event_ids: List[int]
+    note: Optional[str] = None
+    submitted_at: Optional[datetime] = None
+
+
+class ReportCardSubject(BaseModel):
+    subject_id: int
+    subject_name: str
+    quiz: Optional[float] = None
+    test: Optional[float] = None
+    exam: Optional[float] = None
+    percentage: Optional[float] = None
+    missing_events: List[str] = []
+    # This subject's percentage in each earlier published batch, aligned with
+    # the `periods` list on the payload (None = no result that period).
+    period_results: List[Optional[float]] = []
+
+
+class ReportCardStudent(BaseModel):
+    student_id: int
+    student_name: str
+    student_key: str
+    photo_url: Optional[str] = None
+    rank: Optional[int]
+    average: Optional[float]
+    standing: str
+    subjects: List[ReportCardSubject]
+    # The student's overall average in each earlier published batch, aligned
+    # with `periods`. `combined_average` is the mean of all period averages
+    # including the current report — the annual figure the card prints.
+    period_averages: List[Optional[float]] = []
+    combined_average: Optional[float] = None
+    combined_rank: Optional[int] = None
+
+
+class ReportPeriodRef(BaseModel):
+    """An earlier published batch that shows up as a column on the card."""
+    batch_id: int
+    title: str
+    term: str
+    published_at: Optional[datetime] = None
+
+
+class ReportCardsOut(BaseModel):
+    batch_id: int
+    classroom_id: int
+    classroom_name: str
+    title: str
+    term: str
+    academic_year: str
+    weights: Dict[str, float]
+    class_average: Optional[float]
+    students_total: int
+    cards: List[ReportCardStudent]
+    periods: List[ReportPeriodRef] = []
+    school_name: Optional[str] = None
+    school_logo_url: Optional[str] = None
+    school_address: Optional[str] = None
+    school_phone: Optional[str] = None
+    school_phone_alt: Optional[str] = None
+    school_email: Optional[str] = None
+    school_district: Optional[str] = None
+    school_motto: Optional[str] = None
+    school_headteacher: Optional[str] = None
+
+
+class ReportCardOut(BaseModel):
+    """One child's card with the context a printed page needs."""
+    card: ReportCardStudent
+    batch_id: int
+    title: str
+    term: str
+    academic_year: str
+    classroom_name: str
+    weights: Dict[str, float]
+    class_average: Optional[float]
+    students_total: int
+    periods: List[ReportPeriodRef] = []
+    school_name: Optional[str] = None
+    school_logo_url: Optional[str] = None
+    school_address: Optional[str] = None
+    school_phone: Optional[str] = None
+    school_phone_alt: Optional[str] = None
+    school_email: Optional[str] = None
+    school_district: Optional[str] = None
+    school_motto: Optional[str] = None
+    school_headteacher: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -823,8 +1296,8 @@ class LedgerLine(BaseModel):
     entry_date: date
     kind: str  # charge | payment
     description: str
-    academic_year: str
-    term: str
+    academic_year: Optional[str] = None
+    term: Optional[str] = None
     fee_type: Optional[str] = None
     debit: Decimal = Decimal("0")
     credit: Decimal = Decimal("0")
@@ -1103,3 +1576,139 @@ class DashboardStats(BaseModel):
 class DateRangeFilter(BaseModel):
     start_date: Optional[date] = None
     end_date: Optional[date] = None
+
+
+# ---------------------------------------------------------------------------
+# Timetables
+# ---------------------------------------------------------------------------
+class TimetableCreate(BaseModel):
+    classroom_id: int
+    name: str
+    term: str
+    academic_year: str
+    days_per_week: int = 5
+    # Time-mode: the school enters the day's real clock — rows are derived.
+    start_time: str = "08:00"
+    end_time: str = "13:00"
+    period_minutes: int = 45
+    break1_at: str = "10:15"
+    break1_minutes: int = 15
+    break2_at: str = "12:30"
+    break2_minutes: int = 45
+    # Legacy explicit layout (used only if end_time is empty)
+    slots_per_day: int = 8
+    break_slots: List[int] = Field(default_factory=lambda: [3, 6])
+    break_minutes: int = 15
+
+
+class TimetableUpdate(BaseModel):
+    name: Optional[str] = None
+    days_per_week: Optional[int] = None
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    period_minutes: Optional[int] = None
+    break1_at: Optional[str] = None
+    break1_minutes: Optional[int] = None
+    break2_at: Optional[str] = None
+    break2_minutes: Optional[int] = None
+    # Legacy explicit layout
+    slots_per_day: Optional[int] = None
+    break_slots: Optional[List[int]] = None
+    break_minutes: Optional[int] = None
+    status: Optional[str] = None
+
+
+class SlotTime(BaseModel):
+    index: int
+    start: str
+    end: str
+    is_break: bool
+    label: str = "lesson"   # lesson | break | lunch
+
+
+class TimetableOut(BaseModel):
+    id: int
+    classroom_id: int
+    classroom_name: Optional[str] = None
+    name: str
+    term: str
+    academic_year: str
+    days_per_week: int
+    slots_per_day: int
+    start_time: str
+    end_time: Optional[str] = None
+    period_minutes: int
+    break_minutes: int
+    break1_at: Optional[str] = None
+    break1_minutes: Optional[int] = None
+    break2_at: Optional[str] = None
+    break2_minutes: Optional[int] = None
+    break_slots: List[int] = []
+    status: str
+    created_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TimetableSlotOut(BaseModel):
+    id: int
+    day: int
+    slot_index: int
+    subject_id: int
+    subject_name: Optional[str] = None
+    teacher_id: int
+    teacher_name: Optional[str] = None
+
+
+class UnplacedLesson(BaseModel):
+    """Weekly-load lessons that could not be auto-placed — shown in a tray."""
+    assignment_id: int
+    subject_id: int
+    subject_name: Optional[str] = None
+    teacher_id: int
+    teacher_name: Optional[str] = None
+    count: int
+
+
+class TimetableDetail(TimetableOut):
+    slots: List[TimetableSlotOut] = []
+    slot_times: List[SlotTime] = []
+    unplaced: List[UnplacedLesson] = []
+    loads: List[UnplacedLesson] = []   # full weekly load per subject/teacher
+
+
+class TimetablePlace(BaseModel):
+    day: int
+    slot_index: int
+    subject_id: int
+    teacher_id: int
+
+
+class TimetableMove(BaseModel):
+    day: int
+    slot_index: int
+
+
+class TeacherSlotOut(BaseModel):
+    """One lesson for the /timetables/mine teacher view."""
+    day: int
+    slot_index: int
+    start: str
+    end: str
+    subject_name: Optional[str] = None
+    classroom_name: Optional[str] = None
+    timetable_name: Optional[str] = None
+
+
+class GenerateAllResult(BaseModel):
+    created: int
+    skipped: int
+    placed: int
+    unplaced: int
+    lines: List[str] = []   # per-class summary e.g. "P1A: 24 placed"
+
+
+class PublishAllResult(BaseModel):
+    published: int
+    teachers_notified: int
+    classes: List[str] = []

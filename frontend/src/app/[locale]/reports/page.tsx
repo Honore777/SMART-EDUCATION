@@ -13,7 +13,7 @@ import { Card, Button, Input, Select, Alert, EmptyState } from '@/components/ui'
  * business pulling a marks sheet, and a teacher none pulling the cashbook.
  * The backend enforces the same rule; this only avoids offering a 403.
  */
-const ACADEMIC_ROLES = ['owner', 'admin', 'head_of_class', 'teacher'];
+const ACADEMIC_ROLES = ['owner', 'admin', 'head_of_studies', 'head_of_class', 'teacher'];
 const FINANCE_ROLES = ['owner', 'admin', 'finance'];
 
 export default function ReportsPage() {

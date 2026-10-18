@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { UserCog, Plus, KeyRound, Pencil, Users2 } from 'lucide-react';
+import { UserCog, Plus, KeyRound, Pencil, Users2, FileSpreadsheet } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { DashboardLayout } from '@/components/DashboardLayout';
+import { StaffImporter } from '@/components/users/StaffImporter';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/lib/store';
 import { roleLabel } from '@/lib/navigation';
@@ -25,6 +26,7 @@ import type { StaffUser } from '@/lib/types';
 const PRIVILEGED: Role[] = ['owner', 'admin'];
 
 const STAFF_ROLES: Role[] = [
+  'head_of_studies',
   'head_of_class',
   'teacher',
   'finance',
@@ -44,6 +46,7 @@ const STAFF_ROLES: Role[] = [
  */
 export default function UsersPage() {
   const t = useTranslations('users');
+  const ti = useTranslations('imports.staff');
   const toast = useToast();
   const me = useAuthStore((s) => s.user);
   const isOwner = me?.role === 'owner';
@@ -61,6 +64,7 @@ export default function UsersPage() {
 
   // Create form
   const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -338,6 +342,9 @@ export default function UsersPage() {
             <option value="staff">{t('filter_staff')}</option>
             <option value="parents">{t('filter_parents')}</option>
           </Select>
+          <Button variant="secondary" onClick={() => setImportOpen(true)} icon={<FileSpreadsheet size={16} />}>
+            {ti('import_button')}
+          </Button>
           <Button onClick={openCreate} icon={<Plus size={16} />}>
             New account
           </Button>
@@ -357,6 +364,13 @@ export default function UsersPage() {
             New account
           </Button>
         }
+      />
+
+      {/* Bulk import */}
+      <StaffImporter
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onDone={load}
       />
 
       {/* Create */}

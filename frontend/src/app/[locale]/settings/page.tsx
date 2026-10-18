@@ -33,6 +33,8 @@ const LOGO_ACCEPTED = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
 
 const STATUS_TONE: Record<string, 'success' | 'warning' | 'danger' | 'neutral'> = {
   active: 'success',
+  pending: 'warning',
+  scheduled: 'neutral',
   expired: 'warning',
   suspended: 'danger',
   deleted: 'danger',
@@ -52,7 +54,11 @@ export default function SettingsPage() {
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState('');
+  const [phoneAlt, setPhoneAlt] = useState('');
   const [email, setEmail] = useState('');
+  const [district, setDistrict] = useState('');
+  const [motto, setMotto] = useState('');
+  const [headteacher, setHeadteacher] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -66,7 +72,11 @@ export default function SettingsPage() {
     setName(s.name ?? '');
     setAddress(s.address ?? '');
     setPhone(s.phone ?? '');
+    setPhoneAlt(s.phone_alt ?? '');
     setEmail(s.email ?? '');
+    setDistrict(s.district ?? '');
+    setMotto(s.motto ?? '');
+    setHeadteacher(s.headteacher_name ?? '');
   };
 
   const load = useCallback(() => {
@@ -146,7 +156,11 @@ export default function SettingsPage() {
           name: name.trim(),
           address: address.trim() || null,
           phone: phone.trim() || null,
+          phone_alt: phoneAlt.trim() || null,
           email: email.trim() || null,
+          district: district.trim() || null,
+          motto: motto.trim() || null,
+          headteacher_name: headteacher.trim() || null,
         }),
       });
       setSchool(updated);
@@ -259,12 +273,20 @@ export default function SettingsPage() {
                   required
                 />
 
-                <Input
-                  label="Address"
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="District, sector, street…"
-                />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Input
+                    label="Address"
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="Sector, street, P.O. Box…"
+                  />
+                  <Input
+                    label="District"
+                    value={district}
+                    onChange={(e) => setDistrict(e.target.value)}
+                    placeholder="e.g. Gasabo District"
+                  />
+                </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Input
@@ -274,12 +296,34 @@ export default function SettingsPage() {
                     placeholder="07…"
                   />
                   <Input
+                    label="Second contact"
+                    value={phoneAlt}
+                    onChange={(e) => setPhoneAlt(e.target.value)}
+                    placeholder="Another phone or P.O. Box"
+                  />
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Input
                     label="Email"
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                   />
+                  <Input
+                    label="School motto"
+                    value={motto}
+                    onChange={(e) => setMotto(e.target.value)}
+                    placeholder="e.g. Knowledge is light"
+                  />
                 </div>
+
+                <Input
+                  label="Head teacher's name"
+                  value={headteacher}
+                  onChange={(e) => setHeadteacher(e.target.value)}
+                  placeholder="Printed on report card signature line"
+                />
 
                 <div className="flex items-center justify-between border-t border-ink-100 pt-4">
                   <p className="text-xs text-ink-400">

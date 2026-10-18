@@ -11,15 +11,64 @@ from app.models import Classroom, Subject, ClassSubject, AcademicYear, User, Use
 from app import schemas
 from app.audit import record_audit
 from app.academic_year import resolve_active_year
-from app.scoping import visible_classroom_ids
+from app.scoping import visible_classroom_ids, STAFF_ROLES
 
 
 router = APIRouter(prefix="/academic", tags=["Academic"])
 
-ALL_STAFF = (
-    "owner", "admin", "head_of_class", "teacher",
-    "finance", "discipline", "discipline_manager", "librarian", "store",
-)
+# Every school employee — the centralized role list, so newly added roles
+# (head_of_studies…) automatically keep their read access.
+ALL_STAFF = STAFF_ROLES
+
+
+async def _sync_head_role(
+    db: AsyncSession,
+    token: TokenPayload,
+    request: Request,
+    classroom: Classroom,
+    new_head_id: int | None,
+    old_head_id: int | None,
+) -> None:
+    """
+    Keep a user's role in step with the classes they head, so the office never
+    has to visit Staff Accounts after picking a head of class.
+
+    - A plain teacher who becomes head of a class is promoted to head_of_class.
+    - A head_of_class who no longer heads any class drops back to teacher.
+    Owners and admins are never touched: their role already outranks it.
+    """
+    if new_head_id == old_head_id:
+        return
+
+    if new_head_id:
+        head = await db.get(User, new_head_id)
+        if head and head.role == UserRole.TEACHER:
+            head.role = UserRole.HEAD_OF_CLASS
+            await record_audit(
+                db, token, action="user.role_sync",
+                entity_type="user", entity_id=head.id,
+                summary=f"Promoted {head.full_name} to head of class for {classroom.name}",
+                request=request,
+            )
+
+    if old_head_id:
+        previous = await db.get(User, old_head_id)
+        if previous and previous.role == UserRole.HEAD_OF_CLASS:
+            still_heads = await db.execute(
+                select(Classroom.id).where(
+                    Classroom.tenant_id == token.tenant_id,
+                    Classroom.head_of_class_id == old_head_id,
+                    Classroom.id != classroom.id,
+                )
+            )
+            if not still_heads.first():
+                previous.role = UserRole.TEACHER
+                await record_audit(
+                    db, token, action="user.role_sync",
+                    entity_type="user", entity_id=previous.id,
+                    summary=f"{previous.full_name} no longer heads a class — role set back to teacher",
+                    request=request,
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -181,8 +230,14 @@ async def create_classroom(
     if not data.get("academic_year"):
         data["academic_year"] = await resolve_active_year(db, token.tenant_id)
 
+    if data.get("head_of_class_id"):
+        head = await db.get(User, data["head_of_class_id"])
+        if not head or head.tenant_id != token.tenant_id:
+            raise HTTPException(status_code=404, detail="Head of class not found")
+
     classroom = Classroom(**data, tenant_id=token.tenant_id)
     db.add(classroom)
+    await db.flush()
 
     await record_audit(
         db, token, action="classroom.create",
@@ -190,6 +245,7 @@ async def create_classroom(
         summary=f"Created class {payload.name} ({payload.level}) for {data['academic_year']}",
         request=request,
     )
+    await _sync_head_role(db, token, request, classroom, data.get("head_of_class_id"), None)
 
     await db.commit()
     await db.refresh(classroom)
@@ -233,6 +289,7 @@ async def update_classroom(
         raise HTTPException(status_code=404, detail="Classroom not found")
 
     changes = payload.model_dump(exclude_unset=True)
+    old_head_id = classroom.head_of_class_id
     if "head_of_class_id" in changes and changes["head_of_class_id"]:
         head = await db.get(User, changes["head_of_class_id"])
         if not head or head.tenant_id != token.tenant_id:
@@ -247,6 +304,10 @@ async def update_classroom(
         summary=f"Updated class {classroom.name}: {', '.join(changes)}",
         request=request,
     )
+    if "head_of_class_id" in changes:
+        await _sync_head_role(
+            db, token, request, classroom, changes["head_of_class_id"], old_head_id
+        )
 
     await db.commit()
     await db.refresh(classroom)
@@ -299,7 +360,7 @@ async def assign_teacher(
     payload: schemas.ClassSubjectAssign,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    token: TokenPayload = Depends(RoleChecker("owner", "admin")),
+    token: TokenPayload = Depends(RoleChecker("owner", "admin", "head_of_studies")),
 ):
     """Assign a teacher to teach a subject in a classroom."""
     existing = await db.execute(
@@ -361,9 +422,78 @@ async def list_assignments(
             subject_name=subject.name,
             teacher_id=teacher.id,
             teacher_name=teacher.full_name,
+            periods_per_week=assignment.periods_per_week or 4,
         )
         for assignment, classroom, subject, teacher in result.all()
     ]
+
+
+@router.patch("/assignments/{assignment_id}", response_model=schemas.AssignmentOut)
+async def update_assignment(
+    assignment_id: int,
+    payload: schemas.ClassSubjectUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    token: TokenPayload = Depends(RoleChecker("owner", "admin", "head_of_studies")),
+):
+    """
+    Change who teaches a subject, or move an assignment to another class or
+    subject, without deleting and recreating it (so its id stays stable).
+    """
+    assignment = await db.get(ClassSubject, assignment_id)
+    if not assignment or assignment.tenant_id != token.tenant_id:
+        raise HTTPException(status_code=404, detail="Assignment not found")
+
+    changes = payload.model_dump(exclude_unset=True)
+    target = {
+        "classroom_id": changes.get("classroom_id", assignment.classroom_id),
+        "subject_id": changes.get("subject_id", assignment.subject_id),
+        "teacher_id": changes.get("teacher_id", assignment.teacher_id),
+    }
+
+    classroom = await db.get(Classroom, target["classroom_id"])
+    subject = await db.get(Subject, target["subject_id"])
+    teacher = await db.get(User, target["teacher_id"])
+    for obj, label in ((classroom, "Classroom"), (subject, "Subject"), (teacher, "Teacher")):
+        if not obj or obj.tenant_id != token.tenant_id:
+            raise HTTPException(status_code=404, detail=f"{label} not found")
+
+    clash = await db.execute(
+        select(ClassSubject.id).where(
+            ClassSubject.tenant_id == token.tenant_id,
+            ClassSubject.classroom_id == target["classroom_id"],
+            ClassSubject.subject_id == target["subject_id"],
+            ClassSubject.teacher_id == target["teacher_id"],
+            ClassSubject.id != assignment.id,
+        )
+    )
+    if clash.scalar_one_or_none():
+        raise HTTPException(status_code=400, detail="This assignment already exists")
+
+    for field, value in target.items():
+        setattr(assignment, field, value)
+    if "periods_per_week" in changes and changes["periods_per_week"] is not None:
+        if not (0 <= changes["periods_per_week"] <= 20):
+            raise HTTPException(status_code=400, detail="Weekly lessons must be between 0 and 20.")
+        assignment.periods_per_week = changes["periods_per_week"]
+
+    await record_audit(
+        db, token, action="assignment.update",
+        entity_type="class_subject", entity_id=assignment.id,
+        summary=f"{teacher.full_name} now teaches {subject.name} in {classroom.name}",
+        request=request,
+    )
+    await db.commit()
+    return schemas.AssignmentOut(
+        id=assignment.id,
+        classroom_id=classroom.id,
+        classroom_name=classroom.name,
+        subject_id=subject.id,
+        subject_name=subject.name,
+        teacher_id=teacher.id,
+        teacher_name=teacher.full_name,
+        periods_per_week=assignment.periods_per_week or 4,
+    )
 
 
 @router.delete("/assignments/{assignment_id}", status_code=204)
@@ -371,7 +501,7 @@ async def remove_assignment(
     assignment_id: int,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    token: TokenPayload = Depends(RoleChecker("owner", "admin")),
+    token: TokenPayload = Depends(RoleChecker("owner", "admin", "head_of_studies")),
 ):
     assignment = await db.get(ClassSubject, assignment_id)
     if not assignment or assignment.tenant_id != token.tenant_id:

@@ -9,11 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import func
+from sqlalchemy.orm import aliased
 from app.auth import RoleChecker, TokenPayload
 from app.dependencies import get_db, get_current_token
 from app.models import (
     Attendance, Student, AttendanceStatus, UserRole,
-    Classroom, ClassSubject, Subject, ParentStudent,
+    Classroom, ClassSubject, Subject, ParentStudent, User,
 )
 from app import schemas
 from app.notifications import notify_parent_about_attendance
@@ -184,6 +185,85 @@ async def list_attendance(
     return result.scalars().all()
 
 
+@router.get("/log", response_model=schemas.AttendanceLog)
+async def attendance_log(
+    classroom_id: int,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    subject_id: int | None = None,
+    status_filter: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    token: TokenPayload = Depends(RoleChecker(*STAFF_ROLES)),
+):
+    """
+    The register as a readable table: who was marked what, for which lesson,
+    by whom, and when. Defaults to today; pass a range to look back.
+
+    A plain teacher only sees the lessons they are assigned to in this class;
+    the head of class and the office see every lesson.
+    """
+    await assert_can_read_classroom(db, token, classroom_id)
+    if date_from is None and date_to is None:
+        date_from = date_to = date.today()
+    if date_from and date_to and date_from > date_to:
+        date_from, date_to = date_to, date_from
+
+    recorder = aliased(User)
+    q = (
+        select(Attendance, Student, Subject, recorder)
+        .join(Student, Student.id == Attendance.student_id)
+        .outerjoin(Subject, Subject.id == Attendance.subject_id)
+        .outerjoin(recorder, recorder.id == Attendance.recorded_by_id)
+        .where(
+            Attendance.tenant_id == token.tenant_id,
+            Attendance.classroom_id == classroom_id,
+        )
+    )
+    if date_from:
+        q = q.where(Attendance.date >= date_from)
+    if date_to:
+        q = q.where(Attendance.date <= date_to)
+    if subject_id:
+        q = q.where(Attendance.subject_id == subject_id)
+    if status_filter:
+        q = q.where(Attendance.status == AttendanceStatus(status_filter))
+
+    if token.role == UserRole.TEACHER.value:
+        mine = await db.execute(
+            select(ClassSubject.subject_id).where(
+                ClassSubject.tenant_id == token.tenant_id,
+                ClassSubject.teacher_id == int(token.sub),
+                ClassSubject.classroom_id == classroom_id,
+            )
+        )
+        q = q.where(Attendance.subject_id.in_([r[0] for r in mine.all()] or [0]))
+
+    q = q.order_by(
+        Attendance.date.desc(), Subject.name, Student.last_name, Student.first_name
+    )
+    rows = (await db.execute(q)).all()
+
+    counts = {"present": 0, "absent": 0, "late": 0, "excused": 0}
+    out = []
+    for att, student, subject, by in rows:
+        counts[att.status.value] = counts.get(att.status.value, 0) + 1
+        out.append(schemas.AttendanceLogRow(
+            id=att.id,
+            student_id=student.id,
+            student_name=f"{student.first_name} {student.last_name}",
+            student_key=student.unique_key,
+            photo_url=student.photo_url,
+            subject_id=subject.id if subject else None,
+            subject_name=subject.name if subject else None,
+            date=att.date,
+            status=att.status.value,
+            note=att.note,
+            recorded_by_name=by.full_name if by else None,
+            recorded_at=att.recorded_at,
+        ))
+    return schemas.AttendanceLog(rows=out, **counts)
+
+
 @router.get("/summary", response_model=list[schemas.AttendanceSummary])
 async def attendance_summary(
     classroom_id: int,
@@ -191,7 +271,7 @@ async def attendance_summary(
     subject_id: int | None = None,
     db: AsyncSession = Depends(get_db),
     token: TokenPayload = Depends(
-        RoleChecker("owner", "admin", "head_of_class", "teacher")
+        RoleChecker("owner", "admin", "head_of_studies", "head_of_class", "teacher")
     ),
 ):
     """Return counts of present/absent/late/excused for a class on a date."""

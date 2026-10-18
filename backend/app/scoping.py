@@ -20,6 +20,7 @@ from app.models import Classroom, ClassSubject, UserRole
 SCHOOL_WIDE_ROLES = {
     UserRole.OWNER.value,
     UserRole.ADMIN.value,
+    UserRole.HEAD_OF_STUDIES.value,
     UserRole.FINANCE.value,
     UserRole.DISCIPLINE.value,
     UserRole.DISCIPLINE_MANAGER.value,

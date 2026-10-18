@@ -4,6 +4,8 @@ FastAPI application entry point.
 All routers are mounted under `/api/v1` so the frontend calls a predictable
 base path. CORS is enabled for local development.
 """
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,14 +14,31 @@ from app.config import settings
 from app.routers import (
     auth, users, schools, academic, students, attendance, marks,
     finance, stock, library, discipline, reports, dashboard, notifications,
-    parents, enrollment, audit, platform,
+    parents, enrollment, audit, platform, report_flow, timetable,
 )
+from app.subscription_watch import watch_subscriptions, notify_newly_expired
+from app.database import AsyncSessionLocal
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Catch up on any school that lapsed while the server was down, then keep
+    # watching hourly so the platform owner is pushed about new expiries.
+    try:
+        async with AsyncSessionLocal() as session:
+            await notify_newly_expired(session)
+    except Exception:
+        pass
+    watcher = asyncio.create_task(watch_subscriptions())
+    yield
+    watcher.cancel()
 
 
 app = FastAPI(
     title=settings.app_name,
     description="Multi-tenant school management system backend",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 
@@ -42,6 +61,7 @@ app.include_router(academic.router, prefix=prefix)
 app.include_router(students.router, prefix=prefix)
 app.include_router(attendance.router, prefix=prefix)
 app.include_router(marks.router, prefix=prefix)
+app.include_router(report_flow.router, prefix=prefix)
 app.include_router(finance.router, prefix=prefix)
 app.include_router(stock.router, prefix=prefix)
 app.include_router(library.router, prefix=prefix)
@@ -53,6 +73,7 @@ app.include_router(parents.router, prefix=prefix)
 app.include_router(enrollment.router, prefix=prefix)
 app.include_router(audit.router, prefix=prefix)
 app.include_router(platform.router, prefix=prefix)
+app.include_router(timetable.router, prefix=prefix)
 
 
 # Student photos are normally served from the Supabase Storage CDN. When those

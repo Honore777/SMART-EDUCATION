@@ -34,8 +34,8 @@ _STAFF_COUNT_ROLES = {UserRole.OWNER.value, UserRole.ADMIN.value}
 async def dashboard_stats(
     db: AsyncSession = Depends(get_db),
     token: TokenPayload = Depends(
-        RoleChecker("owner", "admin", "head_of_class", "teacher",
-                    "finance", "librarian", "store")
+        RoleChecker("owner", "admin", "head_of_studies", "head_of_class",
+                    "teacher", "finance", "librarian", "store")
     ),
 ):
     """Return the KPIs this role actually manages, scoped to their classes."""

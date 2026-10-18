@@ -2,16 +2,18 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Receipt } from 'lucide-react';
+import { Receipt, FileSpreadsheet } from 'lucide-react';
 import { Link } from '@/i18n/routing';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { StudentSearch } from '@/components/StudentSearch';
 import { CashbookModal } from '@/components/CashbookModal';
+import { BalanceImporter } from '@/components/finance/BalanceImporter';
 import { api, downloadFile } from '@/lib/api';
 import type { StudentSuggestion } from '@/lib/types';
 
 export default function FinancePage() {
   const t = useTranslations('finance');
+  const ti = useTranslations('imports.balances');
   const [classrooms, setClassrooms] = useState<any[]>([]);
   const [fees, setFees] = useState<any[]>([]);
   const [balances, setBalances] = useState<any[]>([]);
@@ -39,6 +41,7 @@ export default function FinancePage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [cashbookFor, setCashbookFor] = useState<number | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
 
   useEffect(() => {
     api('/academic/classrooms').then(setClassrooms).catch((e: Error) => setError(e.message));
@@ -144,10 +147,16 @@ export default function FinancePage() {
     <DashboardLayout>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">{t('title')}</h1>
-        <Link href="/finance/payments" className="btn-secondary inline-flex items-center gap-2">
-          <Receipt size={16} />
-          Payment register
-        </Link>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setImportOpen(true)} className="btn-secondary inline-flex items-center gap-2">
+            <FileSpreadsheet size={16} />
+            {ti('import_button')}
+          </button>
+          <Link href="/finance/payments" className="btn-secondary inline-flex items-center gap-2">
+            <Receipt size={16} />
+            Payment register
+          </Link>
+        </div>
       </div>
 
       <div className="grid lg:grid-cols-2 gap-6 mb-6">
@@ -290,6 +299,12 @@ export default function FinancePage() {
       </div>
 
       <CashbookModal studentId={cashbookFor} onClose={() => setCashbookFor(null)} />
+      <BalanceImporter
+        open={importOpen}
+        classrooms={classrooms}
+        onClose={() => setImportOpen(false)}
+        onDone={() => { if (payment.fee_structure_id) loadBalances(payment.fee_structure_id); }}
+      />
     </DashboardLayout>
   );
 }

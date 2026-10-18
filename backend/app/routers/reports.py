@@ -20,6 +20,7 @@ from app.models import (
     Classroom, AssessmentType, User,
 )
 from app.scoping import assert_can_read_classroom
+from app.class_report import DEFAULT_WEIGHTS, build_class_report, normalise_weights
 from app import schemas
 
 
@@ -27,7 +28,7 @@ router = APIRouter(prefix="/reports", tags=["Reports"])
 
 # Each report belongs to the desk that owns the data. A bursar has no business
 # pulling a marks sheet, and a teacher has none pulling the cashbook.
-ACADEMIC_READERS = ("owner", "admin", "head_of_class", "teacher")
+ACADEMIC_READERS = ("owner", "admin", "head_of_studies", "head_of_class", "teacher")
 FINANCE_READERS = ("owner", "admin", "finance")
 
 
@@ -115,6 +116,109 @@ async def marks_excel(
     wb.save(output)
     output.seek(0)
     filename = f"marks_{classroom.name}_{term}_{academic_year}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+@router.get("/class-report/excel")
+async def class_report_excel(
+    classroom_id: int,
+    term: str,
+    academic_year: str,
+    quiz_weight: float = DEFAULT_WEIGHTS["quiz"],
+    test_weight: float = DEFAULT_WEIGHTS["test"],
+    exam_weight: float = DEFAULT_WEIGHTS["exam"],
+    db: AsyncSession = Depends(get_db),
+    token: TokenPayload = Depends(RoleChecker("owner", "admin", "head_of_studies", "head_of_class")),
+):
+    """
+    The consolidated class ranking as a printable workbook: one row per
+    student, one column per subject, then average, rank and standing.
+    A second sheet breaks every subject down by quiz / test / exam.
+    """
+    weights = normalise_weights(quiz_weight, test_weight, exam_weight)
+    report = await build_class_report(db, token, classroom_id, term, academic_year, weights)
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Ranking"
+
+    head_font = Font(bold=True, color="FFFFFF")
+    head_fill = PatternFill("solid", fgColor="2F667C")
+    title_font = Font(bold=True, size=13)
+
+    ws.append([f"{report.classroom.name} — {term} {academic_year}"])
+    ws["A1"].font = title_font
+    ws.append([
+        f"Weights: quiz {weights['quiz']:g} · test {weights['test']:g} · exam {weights['exam']:g}"
+    ])
+    ws.append([])
+
+    headers = ["Rank", "Student", "ID", *[s.name for s in report.subjects],
+               "Average %", "Subjects", "Standing"]
+    ws.append(headers)
+    header_row = ws.max_row
+    for col in range(1, len(headers) + 1):
+        cell = ws.cell(row=header_row, column=col)
+        cell.font = head_font
+        cell.fill = head_fill
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    for r in report.rows:
+        ws.append([
+            r.rank if r.rank is not None else "—",
+            r.student_name,
+            r.student_key,
+            *[
+                r.subjects[s.id].percentage if r.subjects[s.id].percentage is not None else "—"
+                for s in report.subjects
+            ],
+            r.average if r.average is not None else "—",
+            r.subjects_counted,
+            r.standing.capitalize() if r.standing != "none" else "No marks",
+        ])
+
+    ws.freeze_panes = ws.cell(row=header_row + 1, column=4)
+    widths = [7, 28, 12, *[14] * len(report.subjects), 12, 10, 12]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+
+    # Detail sheet: per-category breakdown so a disputed average can be traced.
+    detail = wb.create_sheet("By category")
+    detail.append(["Student", "ID", "Subject", "Quiz %", "Test %", "Exam %", "Subject %", "Assessments"])
+    for col in range(1, 9):
+        c = detail.cell(row=1, column=col)
+        c.font = head_font
+        c.fill = head_fill
+    for r in report.rows:
+        for s in report.subjects:
+            cell = r.subjects[s.id]
+            if cell.percentage is None:
+                continue
+            bc = cell.by_category
+            detail.append([
+                r.student_name, r.student_key, s.name,
+                bc.get("quiz") if bc.get("quiz") is not None else "—",
+                bc.get("test") if bc.get("test") is not None else "—",
+                bc.get("exam") if bc.get("exam") is not None else "—",
+                cell.percentage, cell.assessments,
+            ])
+    for i, w in enumerate([28, 12, 20, 10, 10, 10, 12, 12], start=1):
+        detail.column_dimensions[get_column_letter(i)].width = w
+    detail.freeze_panes = "A2"
+
+    output = BytesIO()
+    wb.save(output)
+    output.seek(0)
+    safe_class = "".join(ch for ch in report.classroom.name if ch.isalnum() or ch in "-_ ").strip().replace(" ", "_")
+    filename = f"class_report_{safe_class}_{term.replace(' ', '_')}_{academic_year}.xlsx"
     return StreamingResponse(
         output,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

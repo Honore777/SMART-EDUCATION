@@ -18,6 +18,10 @@ import {
   School,
   Receipt,
   History,
+  Trophy,
+  FileCheck,
+  FileCheck2,
+  CalendarDays,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -25,6 +29,7 @@ export type Role =
   | 'platform_owner'
   | 'owner'
   | 'admin'
+  | 'head_of_studies'
   | 'head_of_class'
   | 'teacher'
   | 'finance'
@@ -55,6 +60,7 @@ export interface NavSection {
 const EVERY_STAFF: Role[] = [
   'owner',
   'admin',
+  'head_of_studies',
   'head_of_class',
   'teacher',
   'finance',
@@ -92,7 +98,7 @@ export const NAV_SECTIONS: NavSection[] = [
         key: 'students',
         label: 'Students',
         icon: Users,
-        roles: ['owner', 'admin', 'head_of_class', 'teacher'],
+        roles: ['owner', 'admin', 'head_of_studies', 'head_of_class', 'teacher'],
       },
       {
         href: '/attendance',
@@ -107,6 +113,34 @@ export const NAV_SECTIONS: NavSection[] = [
         label: 'Marks',
         icon: FileSpreadsheet,
         roles: ['owner', 'admin', 'head_of_class', 'teacher'],
+      },
+      {
+        href: '/marks/submissions',
+        key: 'submissions',
+        label: 'Report selections',
+        icon: FileCheck2,
+        roles: ['owner', 'admin', 'head_of_studies', 'head_of_class', 'teacher'],
+      },
+      {
+        href: '/marks/report-cards',
+        key: 'report_cards',
+        label: 'Report cards',
+        icon: FileCheck,
+        roles: ['owner', 'admin', 'head_of_studies', 'head_of_class'],
+      },
+      {
+        href: '/marks/class-report',
+        key: 'class_report',
+        label: 'Class report',
+        icon: Trophy,
+        roles: ['owner', 'admin', 'head_of_studies', 'head_of_class'],
+      },
+      {
+        href: '/timetable',
+        key: 'timetable',
+        label: 'Timetables',
+        icon: CalendarDays,
+        roles: ['owner', 'admin', 'head_of_studies', 'head_of_class', 'teacher'],
       },
       {
         href: '/discipline',
@@ -171,6 +205,7 @@ export const NAV_SECTIONS: NavSection[] = [
         roles: [
           'owner',
           'admin',
+          'head_of_studies',
           'head_of_class',
           'teacher',
           'finance',
@@ -256,6 +291,7 @@ export const ROLE_LABELS: Record<Role, string> = {
   platform_owner: 'Platform Owner',
   owner: 'School Owner',
   admin: 'Administrator',
+  head_of_studies: 'Head of Studies',
   head_of_class: 'Head of Class',
   teacher: 'Teacher',
   finance: 'Finance Officer',

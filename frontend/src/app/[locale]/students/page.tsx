@@ -10,9 +10,12 @@ import {
   Camera,
   UserMinus,
   User,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { DashboardLayout } from '@/components/DashboardLayout';
 import { StudentPhotoUploader } from '@/components/students/StudentPhotoUploader';
+import { StudentImporter } from '@/components/students/StudentImporter';
+import { PhotoImporter } from '@/components/students/PhotoImporter';
 import { ParentCodeDialog } from '@/components/students/ParentCodeDialog';
 import { api, uploadFile } from '@/lib/api';
 import { useDebounce } from '@/hooks/useDebounce';
@@ -46,6 +49,7 @@ const BLANK_FORM = {
 
 export default function StudentsPage() {
   const t = useTranslations('students');
+  const ti = useTranslations('imports.students');
   const toast = useToast();
 
   const [classrooms, setClassrooms] = useState<Classroom[]>([]);
@@ -66,6 +70,9 @@ export default function StudentsPage() {
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState('');
   const [dupWarning, setDupWarning] = useState('');
+
+  const [importOpen, setImportOpen] = useState(false);
+  const [photosOpen, setPhotosOpen] = useState(false);
 
   const [photoTarget, setPhotoTarget] = useState<StudentRow | null>(null);
   const [codeTarget, setCodeTarget] = useState<StudentRow | null>(null);
@@ -315,9 +322,17 @@ export default function StudentsPage() {
             from here, so names stay identical everywhere.
           </p>
         </div>
-        <Button onClick={() => setAddOpen(true)} icon={<UserPlus size={16} />}>
-          {t('add')}
-        </Button>
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => setPhotosOpen(true)} icon={<Camera size={16} />}>
+            {ti('photos_button')}
+          </Button>
+          <Button variant="secondary" onClick={() => setImportOpen(true)} icon={<FileSpreadsheet size={16} />}>
+            {ti('import_button')}
+          </Button>
+          <Button onClick={() => setAddOpen(true)} icon={<UserPlus size={16} />}>
+            {t('add')}
+          </Button>
+        </div>
       </div>
 
       {/* Filters */}
@@ -488,6 +503,19 @@ export default function StudentsPage() {
           </div>
         </form>
       </Modal>
+
+      {/* Bulk import */}
+      <StudentImporter
+        open={importOpen}
+        classrooms={classrooms}
+        onClose={() => setImportOpen(false)}
+        onDone={load}
+      />
+      <PhotoImporter
+        open={photosOpen}
+        onClose={() => setPhotosOpen(false)}
+        onDone={load}
+      />
 
       {/* Photo */}
       {photoTarget && (
