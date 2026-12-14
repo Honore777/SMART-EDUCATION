@@ -1712,3 +1712,254 @@ class PublishAllResult(BaseModel):
     published: int
     teachers_notified: int
     classes: List[str] = []
+
+
+# ---------------------------------------------------------------------------
+# Accounting
+# ---------------------------------------------------------------------------
+class AccountCreate(BaseModel):
+    code: str
+    name: str
+    type: str   # asset | liability | equity | income | expense
+    parent_id: Optional[int] = None
+
+
+class AccountUpdate(BaseModel):
+    code: Optional[str] = None
+    name: Optional[str] = None
+    type: Optional[str] = None
+    parent_id: Optional[int] = None
+    active: Optional[bool] = None
+
+
+class AccountOut(BaseModel):
+    id: int
+    code: str
+    name: str
+    type: str
+    parent_id: Optional[int] = None
+    system_key: Optional[str] = None
+    active: bool
+    balance: Optional[Decimal] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class FiscalPeriodCreate(BaseModel):
+    name: str
+    start_date: DateOnly
+    end_date: DateOnly
+
+
+class FiscalPeriodOut(BaseModel):
+    id: int
+    name: str
+    start_date: DateOnly
+    end_date: DateOnly
+    status: str
+    closed_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class JournalLineIn(BaseModel):
+    account_id: int
+    debit: Decimal = Decimal("0")
+    credit: Decimal = Decimal("0")
+    description: Optional[str] = None
+
+
+class JournalLineOut(BaseModel):
+    id: int
+    account_id: int
+    account_code: Optional[str] = None
+    account_name: Optional[str] = None
+    description: Optional[str] = None
+    debit: Decimal
+    credit: Decimal
+
+
+class JournalEntryCreate(BaseModel):
+    entry_date: Optional[DateOnly] = None
+    memo: Optional[str] = None
+    lines: List[JournalLineIn]
+    post: bool = True   # false saves a draft for review
+
+
+class JournalEntryOut(BaseModel):
+    id: int
+    entry_number: str
+    entry_date: DateOnly
+    memo: Optional[str] = None
+    status: str
+    source_type: Optional[str] = None
+    source_id: Optional[int] = None
+    reversal_of_id: Optional[int] = None
+    posted_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+    total_debit: Decimal = Decimal("0")
+    total_credit: Decimal = Decimal("0")
+    lines: List[JournalLineOut] = []
+
+
+class ExpenseCreate(BaseModel):
+    expense_account_id: int
+    paid_from_account_id: Optional[int] = None   # omit = bought on credit
+    supplier: Optional[str] = None
+    description: str
+    amount: Decimal
+    expense_date: Optional[DateOnly] = None
+    reference: Optional[str] = None
+
+
+class ExpenseSettle(BaseModel):
+    paid_from_account_id: int
+    settlement_date: Optional[DateOnly] = None
+
+
+class ExpenseOut(BaseModel):
+    id: int
+    expense_account_id: int
+    expense_account_name: Optional[str] = None
+    paid_from_account_id: Optional[int] = None
+    paid_from_account_name: Optional[str] = None
+    supplier: Optional[str] = None
+    description: str
+    amount: Decimal
+    expense_date: DateOnly
+    reference: Optional[str] = None
+    status: str
+    recorded_by: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+
+class FixedAssetCreate(BaseModel):
+    name: str
+    asset_code: Optional[str] = None             # auto "AST-0001" when blank
+    asset_account_id: Optional[int] = None       # defaults to 1500 Fixed Assets
+    purchase_date: DateOnly
+    purchase_cost: Decimal
+    salvage_value: Decimal = Decimal("0")
+    useful_life_months: int
+    depreciation_method: str = "straight_line"
+    depreciation_rate: Optional[Decimal] = None  # annual % — reducing balance only
+    funding_account_id: Optional[int] = None     # omit = bought on credit
+    location: Optional[str] = None
+    supplier: Optional[str] = None
+    serial_number: Optional[str] = None
+    note: Optional[str] = None
+
+
+class FixedAssetOut(BaseModel):
+    id: int
+    name: str
+    asset_code: str
+    asset_account_id: int
+    asset_account_name: Optional[str] = None
+    purchase_date: DateOnly
+    purchase_cost: Decimal
+    salvage_value: Decimal
+    useful_life_months: int
+    depreciation_method: str
+    depreciation_rate: Optional[Decimal] = None
+    funding_account_id: Optional[int] = None
+    location: Optional[str] = None
+    supplier: Optional[str] = None
+    serial_number: Optional[str] = None
+    note: Optional[str] = None
+    accumulated_depreciation: Decimal
+    book_value: Decimal = Decimal("0")
+    monthly_depreciation: Decimal = Decimal("0")
+    last_depreciation_date: Optional[DateOnly] = None
+    status: str
+    disposal_date: Optional[DateOnly] = None
+    disposal_amount: Optional[Decimal] = None
+    created_at: Optional[datetime] = None
+
+
+class DepreciationRun(BaseModel):
+    through_date: DateOnly          # post depreciation up to and incl. this month
+
+
+class DisposeAsset(BaseModel):
+    disposal_date: DateOnly
+    proceeds: Decimal = Decimal("0")
+    proceeds_account_id: Optional[int] = None    # where proceeds were received
+
+
+class OpeningBalanceLine(BaseModel):
+    account_id: int
+    amount: Decimal    # positive = debit balance, negative = credit balance
+
+
+class OpeningBalanceCreate(BaseModel):
+    as_of_date: DateOnly
+    lines: List[OpeningBalanceLine]
+
+
+class TrialBalanceRow(BaseModel):
+    account_id: int
+    code: str
+    name: str
+    type: str
+    debit: Decimal
+    credit: Decimal
+
+
+class TrialBalance(BaseModel):
+    rows: List[TrialBalanceRow]
+    total_debit: Decimal
+    total_credit: Decimal
+
+
+class PLAccount(BaseModel):
+    account_id: int
+    code: str
+    name: str
+    amount: Decimal
+
+
+class ProfitLoss(BaseModel):
+    income: List[PLAccount]
+    expenses: List[PLAccount]
+    total_income: Decimal
+    total_expenses: Decimal
+    net_surplus: Decimal
+
+
+class BSAccount(BaseModel):
+    account_id: int
+    code: str
+    name: str
+    balance: Decimal
+
+
+class BalanceSheet(BaseModel):
+    assets: List[BSAccount]
+    liabilities: List[BSAccount]
+    equity: List[BSAccount]
+    total_assets: Decimal
+    total_liabilities: Decimal
+    total_equity: Decimal
+    net_surplus: Decimal
+    equity_plus_surplus: Decimal
+
+
+class AccountBalance(BaseModel):
+    account_id: int
+    code: str
+    name: str
+    type: str
+    system_key: Optional[str] = None
+    balance: Decimal
+
+
+class GeneralLedgerLine(BaseModel):
+    entry_id: int
+    entry_number: str
+    entry_date: DateOnly
+    memo: Optional[str] = None
+    description: Optional[str] = None
+    debit: Decimal
+    credit: Decimal
+    running_balance: Decimal

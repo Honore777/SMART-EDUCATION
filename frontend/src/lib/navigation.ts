@@ -22,6 +22,11 @@ import {
   FileCheck,
   FileCheck2,
   CalendarDays,
+  Landmark,
+  NotebookPen,
+  CreditCard,
+  Boxes,
+  Scale,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -211,6 +216,47 @@ export const NAV_SECTIONS: NavSection[] = [
           'finance',
           'discipline_manager',
         ],
+      },
+    ],
+  },
+  {
+    title: 'Accounting',
+    titleKey: 'section_accounting',
+    items: [
+      {
+        href: '/accounting',
+        key: 'accounting',
+        label: 'Accounting',
+        icon: Landmark,
+        roles: ['owner', 'admin', 'finance'],
+      },
+      {
+        href: '/accounting/journals',
+        key: 'journals',
+        label: 'Journal Entries',
+        icon: NotebookPen,
+        roles: ['owner', 'admin', 'finance'],
+      },
+      {
+        href: '/accounting/expenses',
+        key: 'expenses',
+        label: 'Expenses',
+        icon: CreditCard,
+        roles: ['owner', 'admin', 'finance'],
+      },
+      {
+        href: '/accounting/assets',
+        key: 'assets',
+        label: 'Fixed Assets',
+        icon: Boxes,
+        roles: ['owner', 'admin', 'finance'],
+      },
+      {
+        href: '/accounting/reports',
+        key: 'statements',
+        label: 'Financial Statements',
+        icon: Scale,
+        roles: ['owner', 'admin', 'finance'],
       },
     ],
   },

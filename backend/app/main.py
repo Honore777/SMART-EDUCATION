@@ -14,7 +14,7 @@ from app.config import settings
 from app.routers import (
     auth, users, schools, academic, students, attendance, marks,
     finance, stock, library, discipline, reports, dashboard, notifications,
-    parents, enrollment, audit, platform, report_flow, timetable,
+    parents, enrollment, audit, platform, report_flow, timetable, accounting,
 )
 from app.subscription_watch import watch_subscriptions, notify_newly_expired
 from app.database import AsyncSessionLocal
@@ -74,6 +74,7 @@ app.include_router(enrollment.router, prefix=prefix)
 app.include_router(audit.router, prefix=prefix)
 app.include_router(platform.router, prefix=prefix)
 app.include_router(timetable.router, prefix=prefix)
+app.include_router(accounting.router, prefix=prefix)
 
 
 # Student photos are normally served from the Supabase Storage CDN. When those

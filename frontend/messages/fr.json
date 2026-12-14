@@ -34,7 +34,13 @@
     "class_report": "Rapport de classe",
     "submissions": "Sélections",
     "report_cards": "Bulletins",
-    "timetable": "Horaires"
+    "timetable": "Horaires",
+    "section_accounting": "Comptabilité",
+    "accounting": "Comptabilité",
+    "journals": "Écritures comptables",
+    "expenses": "Dépenses",
+    "assets": "Immobilisations",
+    "statements": "États financiers"
   },
   "home": {
     "hero_title": "Une gestion scolaire à laquelle le personnel et les parents font confiance",

@@ -22,13 +22,14 @@ from app.auth import RoleChecker, TokenPayload
 from app.dependencies import get_db, get_current_token
 from app.models import (
     FeeStructure, Payment, Student, Classroom, ClassEnrollment,
-    EnrollmentStatus, User, UserRole,
+    EnrollmentStatus, User, UserRole, JournalEntry,
 )
 from app.pagination import PageParams, page_params, build_page
 from app.audit import record_audit
 from app.scoping import STAFF_ROLES
 from app import schemas
 from app import import_utils as iu
+from app import ledger
 
 
 router = APIRouter(prefix="/finance", tags=["Finance"])
@@ -161,6 +162,15 @@ async def create_fee_structure(
         db.add(fee)
         created.append(fee)
 
+    # Post the receivable for each new fee into the ledger — the increment is
+    # recomputed against current enrolment, so re-assessing later stays exact.
+    await db.flush()
+    for fee in created:
+        try:
+            await ledger.post_fee_assessment(db, fee, int(token.sub))
+        except ledger.PostingError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
     await db.commit()
     for fee in created:
         await db.refresh(fee)
@@ -247,6 +257,14 @@ async def record_payment(
         received_by_id=int(token.sub),
     )
     db.add(payment)
+    await db.flush()
+    # Post the receipt into the ledger: Dr Cash/Bank/MoMo — Cr Fees Receivable.
+    try:
+        await ledger.post_payment_received(
+            db, payment, f"{student.first_name} {student.last_name}", int(token.sub)
+        )
+    except ledger.PostingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     await db.commit()
     await db.refresh(payment)
     return payment
@@ -422,6 +440,34 @@ async def update_payment(
             )
         )).scalar() or 0
         payment.balance_after = Decimal(fee.amount) - Decimal(paid)
+
+    # Correct the ledger the same way the books demand: reverse the original
+    # posting and post the corrected receipt — never edit a posted entry.
+    # Payments that predate the ledger (their money arrived inside the migrated
+    # opening balances) have no posting to reverse, so they post nothing now.
+    student = await db.get(Student, payment.student_id)
+    student_name = (
+        f"{student.first_name} {student.last_name}" if student
+        else f"student {payment.student_id}"
+    )
+    had_posting = (await db.execute(
+        select(JournalEntry.id).where(
+            JournalEntry.tenant_id == token.tenant_id,
+            JournalEntry.source_type == "payment",
+            JournalEntry.source_id == payment.id,
+        ).limit(1)
+    )).scalar_one_or_none()
+    if had_posting:
+        try:
+            await ledger.reverse_source_entries(
+                db, token.tenant_id, "payment", payment.id, int(token.sub),
+                memo=f"Correction of payment {payment.id}",
+            )
+            await ledger.post_payment_received(
+                db, payment, student_name, int(token.sub),
+            )
+        except ledger.PostingError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     detail = ", ".join(
         "{} {}->{}".format(field, before.get(field, "-"), value)
@@ -857,6 +903,42 @@ async def balance_import_commit(
             continue
         student.opening_balance = row.amount
         result.written += 1
+
+    # Carry the migrated student debt into the ledger: net arrears sit in
+    # Fees Receivable against Opening Balance Equity (net prepayments reverse).
+    if result.written:
+        net = sum(
+            (Decimal(row.amount) for row in payload.rows
+             if row.action != "skip" and row.amount is not None
+             and (row.admission_no or "").strip().lower() in by_key),
+            Decimal("0"),
+        )
+        if net != 0:
+            try:
+                ar = await ledger.system_account(db, token.tenant_id, "fees_receivable")
+                obe = await ledger.system_account(db, token.tenant_id, "opening_balance_equity")
+                amount = abs(net)
+                lines = (
+                    [{"account_id": ar.id, "debit": amount,
+                      "description": "Migrated student balances"},
+                     {"account_id": obe.id, "credit": amount,
+                      "description": "Opening balance equity"}]
+                    if net > 0 else
+                    [{"account_id": obe.id, "debit": amount,
+                      "description": "Opening balance equity"},
+                     {"account_id": ar.id, "credit": amount,
+                      "description": "Migrated student prepayments"}]
+                )
+                await ledger.create_journal(
+                    db, token.tenant_id,
+                    entry_date=date.today(),
+                    memo="Student opening balances imported from prior records",
+                    lines=lines,
+                    source_type="student_opening_balance",
+                    created_by_id=int(token.sub),
+                )
+            except ledger.PostingError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
 
     await record_audit(
         db, token, action="finance.opening_balance.import",

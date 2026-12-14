@@ -8,7 +8,7 @@ import enum
 from datetime import datetime, date
 from sqlalchemy import (
     Column, Integer, String, Float, Boolean, DateTime, Date, ForeignKey,
-    Text, Enum, Numeric
+    Text, Enum, Numeric, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from app.database import Base
@@ -611,3 +611,237 @@ class TimetableSlot(Base):
     slot_index = Column(Integer, nullable=False)   # row in the day grid
     subject_id = Column(Integer, ForeignKey("subjects.id"), nullable=False)
     teacher_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# Accounting — double-entry ledger
+#
+# Every money event (fee assessment, payment, expense, asset purchase,
+# depreciation) posts a balanced journal entry: sum(debits) == sum(credits).
+# Posted entries are immutable — corrections are reversing entries, never
+# edits — so the trial balance, P&L, and balance sheet always tie out.
+# ---------------------------------------------------------------------------
+class AccountType(str, enum.Enum):
+    ASSET = "asset"
+    LIABILITY = "liability"
+    EQUITY = "equity"
+    INCOME = "income"
+    EXPENSE = "expense"
+
+
+class Account(Base):
+    """
+    One account in the chart of accounts.
+
+    `system_key` marks the seeded accounts the posting engine writes to
+    automatically (cash, bank, fees receivable…). System accounts cannot be
+    deleted — only renamed — so automatic postings always resolve.
+    """
+    __tablename__ = "accounts"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    code = Column(String, nullable=False)
+    name = Column(String, nullable=False)
+    type = Column(
+        Enum(AccountType, values_callable=lambda e: [m.value for m in e]),
+        nullable=False,
+    )
+    # Optional grouping parent — e.g. "1510 Computers" under "1500 Fixed Assets".
+    parent_id = Column(Integer, ForeignKey("accounts.id"), nullable=True)
+    system_key = Column(String, nullable=True, index=True)
+    active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "code", name="uq_account_code"),
+        UniqueConstraint("tenant_id", "system_key", name="uq_account_system_key"),
+    )
+
+
+class FiscalPeriod(Base):
+    """
+    An accounting period (usually the calendar year). Posting into a closed
+    period is refused — the books for that period are final.
+    """
+    __tablename__ = "fiscal_periods"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)          # e.g. "FY 2026"
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    status = Column(String, default="open", nullable=False)   # open | closed
+    closed_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_fiscal_period_name"),
+    )
+
+
+class JournalStatus(str, enum.Enum):
+    DRAFT = "draft"        # editable, not yet in the books
+    POSTED = "posted"      # in the books — immutable from here on
+    VOID = "void"          # discarded before posting
+
+
+class JournalEntry(Base):
+    """
+    The header of a balanced double-entry record. `source_type`/`source_id`
+    link automatic postings back to the business document that created them
+    (payment, fee structure, expense, asset…), which is what lets a reversal
+    find and undo them cleanly.
+    """
+    __tablename__ = "journal_entries"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    # Sequential per school — "JE-0001", "JE-0002", … — the paper-trail number.
+    entry_number = Column(String, nullable=False)
+    entry_date = Column(Date, nullable=False, default=date.today)
+    memo = Column(Text)
+    status = Column(
+        Enum(JournalStatus, values_callable=lambda e: [m.value for m in e]),
+        default=JournalStatus.DRAFT,
+        nullable=False,
+    )
+    # manual | payment | fee_assessment | expense | expense_settlement |
+    # asset_purchase | depreciation | asset_disposal | opening_balance |
+    # student_opening_balance | reversal
+    source_type = Column(String, nullable=True, index=True)
+    source_id = Column(Integer, nullable=True, index=True)
+    period_id = Column(Integer, ForeignKey("fiscal_periods.id"), nullable=True)
+    # When this entry reverses another one, points at the original.
+    reversal_of_id = Column(Integer, ForeignKey("journal_entries.id"), nullable=True)
+    posted_at = Column(DateTime, nullable=True)
+    posted_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    lines = relationship(
+        "JournalLine", backref="entry",
+        cascade="all, delete-orphan", lazy="selectin",
+    )
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "entry_number", name="uq_journal_entry_number"),
+    )
+
+
+class JournalLine(Base):
+    """One debit or credit leg of a journal entry."""
+    __tablename__ = "journal_lines"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    entry_id = Column(
+        Integer, ForeignKey("journal_entries.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    description = Column(String)
+    debit = Column(Numeric(14, 2), default=0, nullable=False)
+    credit = Column(Numeric(14, 2), default=0, nullable=False)
+
+
+class ExpenseStatus(str, enum.Enum):
+    PAID = "paid"            # money already left cash/bank/momo
+    PAYABLE = "payable"      # on credit — sits in Accounts Payable until settled
+    CANCELLED = "cancelled"  # reversed; kept for the audit trail
+
+
+class Expense(Base):
+    """
+    A school running cost. On creation it posts either
+    Dr Expense / Cr Cash-or-bank (paid) or Dr Expense / Cr Accounts Payable
+    (on credit). Settling a payable posts Dr AP / Cr Cash-or-bank.
+    """
+    __tablename__ = "expenses"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    # Debit side: which expense account this cost belongs to (salaries, food…).
+    expense_account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False)
+    # Credit side when paid: the cash/bank/mobile-money account used.
+    paid_from_account_id = Column(Integer, ForeignKey("accounts.id"), nullable=True)
+    supplier = Column(String)
+    description = Column(String, nullable=False)
+    amount = Column(Numeric(14, 2), nullable=False)
+    expense_date = Column(Date, nullable=False, default=date.today)
+    reference = Column(String)          # invoice / receipt number
+    status = Column(
+        Enum(ExpenseStatus, values_callable=lambda e: [m.value for m in e]),
+        default=ExpenseStatus.PAID,
+        nullable=False,
+    )
+    journal_entry_id = Column(Integer, ForeignKey("journal_entries.id"), nullable=True)
+    settlement_journal_entry_id = Column(
+        Integer, ForeignKey("journal_entries.id"), nullable=True
+    )
+    recorded_by_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, onupdate=datetime.utcnow)
+
+
+class DepreciationMethod(str, enum.Enum):
+    STRAIGHT_LINE = "straight_line"        # (cost − salvage) / life, per month
+    REDUCING_BALANCE = "reducing_balance"  # (1/life-years) × book value, monthly
+
+
+class AssetStatus(str, enum.Enum):
+    ACTIVE = "active"
+    FULLY_DEPRECIATED = "fully_depreciated"
+    DISPOSED = "disposed"
+
+
+class FixedAsset(Base):
+    """
+    The fixed-asset register. Purchase posts Dr Asset / Cr funding account
+    (or Accounts Payable when bought on credit); each depreciation run posts
+    Dr Depreciation Expense / Cr Accumulated Depreciation; disposal clears
+    cost and accumulated depreciation and books the gain or loss.
+    """
+    __tablename__ = "fixed_assets"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("schools.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    asset_code = Column(String, nullable=False)     # e.g. "AST-0001"
+    # Balance-sheet account this asset lives in (1500 Fixed Assets or a child).
+    asset_account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False)
+    purchase_date = Column(Date, nullable=False)
+    purchase_cost = Column(Numeric(14, 2), nullable=False)
+    salvage_value = Column(Numeric(14, 2), default=0, nullable=False)
+    useful_life_months = Column(Integer, nullable=False)
+    depreciation_method = Column(
+        Enum(DepreciationMethod, values_callable=lambda e: [m.value for m in e]),
+        default=DepreciationMethod.STRAIGHT_LINE,
+        nullable=False,
+    )
+    # Annual % rate for reducing_balance (e.g. 40 = 40%/yr on book value).
+    # NULL falls back to the straight-line-equivalent rate 1200/life_months.
+    depreciation_rate = Column(Numeric(6, 2), nullable=True)
+    # Cash/bank/momo account used to buy it; NULL means bought on credit (AP).
+    funding_account_id = Column(Integer, ForeignKey("accounts.id"), nullable=True)
+    location = Column(String)
+    supplier = Column(String)
+    serial_number = Column(String)
+    note = Column(Text)
+    accumulated_depreciation = Column(Numeric(14, 2), default=0, nullable=False)
+    # Depreciation is posted through this date; the next run continues after it.
+    last_depreciation_date = Column(Date, nullable=True)
+    status = Column(
+        Enum(AssetStatus, values_callable=lambda e: [m.value for m in e]),
+        default=AssetStatus.ACTIVE,
+        nullable=False,
+    )
+    purchase_journal_entry_id = Column(
+        Integer, ForeignKey("journal_entries.id"), nullable=True
+    )
+    disposal_date = Column(Date, nullable=True)
+    disposal_amount = Column(Numeric(14, 2), nullable=True)
+    disposal_journal_entry_id = Column(
+        Integer, ForeignKey("journal_entries.id"), nullable=True
+    )
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "asset_code", name="uq_asset_code"),
+    )

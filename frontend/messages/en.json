@@ -34,7 +34,13 @@
     "class_report": "Class report",
     "submissions": "Report selections",
     "report_cards": "Report cards",
-    "timetable": "Timetables"
+    "timetable": "Timetables",
+    "section_accounting": "Accounting",
+    "accounting": "Accounting",
+    "journals": "Journal Entries",
+    "expenses": "Expenses",
+    "assets": "Fixed Assets",
+    "statements": "Financial Statements"
   },
   "home": {
     "hero_title": "School management that staff and parents actually trust",

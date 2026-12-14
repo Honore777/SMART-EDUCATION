@@ -33,7 +33,14 @@
     "section_family": "Umuryango",
     "class_report": "Raporo y'ishyuri",
     "submissions": "Ibyahiswemo",
-    "report_cards": "Raporo"
+    "report_cards": "Raporo",
+    "timetable": "Ishingano ry'amasomo",
+    "section_accounting": "Ibaruramari",
+    "accounting": "Ibaruramari (Accounting)",
+    "journals": "Inyandiko z'ibaruramari",
+    "expenses": "Amakoreshejwe (Expenses)",
+    "assets": "Umutungo wa burundu (Assets)",
+    "statements": "Raporo z'imari (Statements)"
   },
   "home": {
     "hero_title": "Imicungire y'ishuri abakozi n'ababyeyi bizera",
